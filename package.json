@@ -1,0 +1,28 @@
+{
+  "name": "prompt-operations-workbench",
+  "version": "0.3.0-m3",
+  "private": true,
+  "description": "Local-first control plane for explicit, reusable AI workflows.",
+  "packageManager": "pnpm@11.16.0",
+  "engines": {
+    "node": ">=24.14.0 <25",
+    "pnpm": ">=11.16.0 <12"
+  },
+  "scripts": {
+    "dev": "pnpm --filter @pow/web dev",
+    "build": "pnpm typecheck && pnpm --filter @pow/web build",
+    "start": "pnpm --filter @pow/web start",
+    "typecheck": "pnpm -r --if-present typecheck",
+    "lint": "eslint apps packages --max-warnings 0",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "check": "pnpm lint && pnpm typecheck && pnpm test && pnpm build"
+  },
+  "devDependencies": {
+    "@types/node": "24.13.3",
+    "eslint": "9.39.2",
+    "eslint-config-next": "16.3.0",
+    "typescript": "5.9.3",
+    "vitest": "4.1.10"
+  }
+}

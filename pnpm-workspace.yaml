@@ -1,0 +1,9 @@
+packages:
+  - apps/*
+  - packages/*
+
+strictPeerDependencies: true
+
+allowBuilds:
+  better-sqlite3: true
+  unrs-resolver: false

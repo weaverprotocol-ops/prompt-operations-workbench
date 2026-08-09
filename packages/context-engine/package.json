@@ -1,0 +1,16 @@
+{
+  "name": "@pow/context-engine",
+  "version": "0.1.0-m1",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run src/index.test.ts"
+  },
+  "dependencies": {
+    "@pow/domain": "workspace:*"
+  }
+}
