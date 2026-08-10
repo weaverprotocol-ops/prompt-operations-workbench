@@ -1,18 +1,21 @@
 {
   "name": "@pow/storage-sqlite",
-  "version": "0.3.0-m3",
+  "version": "0.5.0-m5",
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./evaluations": "./src/evaluations.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
-    "test": "vitest run src/index.test.ts"
+    "test": "vitest run"
   },
   "dependencies": {
     "@pow/domain": "workspace:*",
+    "@pow/evaluation-engine": "workspace:*",
     "@pow/prompt-engine": "workspace:*",
+    "@pow/providers": "workspace:*",
     "@pow/workflow-engine": "workspace:*",
     "better-sqlite3": "13.0.3",
     "drizzle-orm": "0.45.2"

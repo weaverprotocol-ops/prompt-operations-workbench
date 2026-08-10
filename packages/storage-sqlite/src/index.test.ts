@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 
 import {
+  canonicalJson,
   contentHash,
   ContextItemRevisionMetadataSchema,
   hashBytes,
@@ -13,11 +14,18 @@ import {
   type ProjectBriefPayload,
 } from "@pow/domain";
 import { promptSpecHash, type PromptVersionContent } from "@pow/prompt-engine";
+import {
+  ProviderSuccessSchema,
+  createProviderRegistry,
+  makeProviderDispatchPlan,
+  type ProviderDispatchPlan,
+} from "@pow/providers";
 import { makeRunEvent, type WorkflowRunEvent, type WorkflowSpec } from "@pow/workflow-engine";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
   ArtifactIntegrityError,
+  canonicalProviderRequestArtifact,
   ConfirmationRequiredError,
   contextItemDeletionToken,
   FileArtifactStore,
@@ -187,6 +195,40 @@ const runEvent = (
 ): WorkflowRunEvent => {
   const core = { runId, sequence, at: nowInstant(), type, payload, previousEventHash };
   return makeRunEvent(core as Omit<WorkflowRunEvent, "eventHash">);
+};
+
+const providerPlan = (
+  promptTemplateId: string,
+  promptVersionId: string,
+  promptVersionHash: string,
+  workflow: ProviderDispatchPlan["workflow"] = null,
+  context: ProviderDispatchPlan["context"] = null,
+): ProviderDispatchPlan => {
+  const registry = createProviderRegistry([{
+    provider: "openai",
+    model: "gpt-5.4-mini",
+    credential: { provider: "openai", environmentVariable: "OPENAI_API_KEY" },
+    inputMicrousdPerMillionTokens: 100,
+    outputMicrousdPerMillionTokens: 400,
+    maxInputTokens: 100_000,
+    maxOutputTokens: 10_000,
+    allowedTools: [],
+    supportsTemperature: true,
+  }]);
+  return makeProviderDispatchPlan({
+    schemaVersion: "1.0.0",
+    provider: "openai",
+    model: "gpt-5.4-mini",
+    prompt: { templateId: promptTemplateId, versionId: promptVersionId, versionHash: promptVersionHash },
+    workflow,
+    context,
+    renderedDeveloperInstructions: "You are a careful evidence analyst.",
+    renderedUserInput: "Summarize the approved evidence.",
+    settings: { maxOutputTokens: 500, temperatureBps: 0, timeoutMs: 30_000 },
+    tools: [],
+    policy: { networkAccess: "provider_only", writeActions: "forbidden", rawResponseRetention: "forbidden" },
+    ceilings: { maxInputTokens: 10_000, maxOutputTokens: 500, maxCostMicrousd: 10_000 },
+  }, registry);
 };
 
 describe("PowRepository", () => {
@@ -458,6 +500,233 @@ describe("PowRepository", () => {
     expect(() => repository.sqlite.prepare(
       "UPDATE workflow_approval_decisions SET decision = 'approved' WHERE id = ?",
     ).run(result.decision.id)).toThrow(/immutable/);
+    repository.close();
+  });
+
+  it("persists single-use provider consent, safe dispatch metadata, and terminal artifacts across restart", () => {
+    const root = temporaryRoot();
+    const path = join(root, "pow.sqlite3");
+    const store = new FileArtifactStore(join(root, "artifacts"));
+    const first = new PowRepository(path);
+    const workspace = first.createWorkspace("Primary");
+    const { project } = first.createProject(workspace.id, brief());
+    const { project: otherProject } = first.createProject(workspace.id, brief("Other"));
+    const prompt = first.createPromptTemplate(project.id, promptContent(), { name: "Evidence analyst" });
+    const workflow = first.createWorkflowTemplate(
+      project.id, workflowSpec(prompt.template.id, prompt.version.id), { name: "Evidence workflow" },
+    );
+    const run = first.createWorkflowRun(project.id, workflow.template.id, workflow.version.id, { topic: "provider" });
+
+    const original = registerTextArtifact(first, workspace.id, project.id, "approved source");
+    const extracted = registerTextArtifact(first, workspace.id, project.id, "approved excerpt");
+    const item = first.createContextItem(
+      project.id,
+      "Approved evidence",
+      contextMetadata(original.id, original.blobHash, extracted.id, extracted.blobHash),
+    );
+    const pack = first.createContextPack(project.id, "Provider context", [{
+      itemRevisionId: item.revision.id, order: 0, approvalState: "approved",
+    }]);
+    const manifest = makeContextManifest({
+      schemaVersion: "1.0.0",
+      contextPackVersionId: pack.version.id,
+      items: [{
+        itemRevisionId: item.revision.id,
+        artifactHash: extracted.blobHash,
+        approvedExcerptArtifactId: extracted.id,
+        approvedExcerptHash: extracted.blobHash,
+        sensitivity: "internal",
+        tokenEstimate: 4,
+        redactions: [],
+        order: 0,
+      }],
+      totalTokenEstimate: 4,
+    });
+    first.saveContextManifest(manifest);
+    expect(first.listContextManifests(project.id)).toEqual([manifest]);
+    expect(first.listContextManifests(otherProject.id)).toEqual([]);
+
+    const plan = providerPlan(
+      prompt.template.id,
+      prompt.version.id,
+      prompt.version.contentHash,
+      { versionId: workflow.version.id, versionHash: workflow.version.specHash },
+      { manifestId: manifest.id, manifestHash: manifest.id, itemHashes: [extracted.blobHash] },
+    );
+    const planArtifact = registerTextArtifact(first, workspace.id, project.id, canonicalJson(plan));
+    const requestArtifact = registerTextArtifact(
+      first, workspace.id, project.id, canonicalProviderRequestArtifact(plan),
+    );
+    const arbitraryRequestArtifact = registerTextArtifact(first, workspace.id, project.id, "arbitrary same-project bytes");
+    expect(() => first.createProviderDispatchPlan({
+      projectId: project.id,
+      plan,
+      contextManifestId: manifest.id,
+      workflowVersionId: workflow.version.id,
+      runId: run.id,
+      planArtifactId: planArtifact.id,
+      requestArtifactId: arbitraryRequestArtifact.id,
+    })).toThrow(/canonical auth-free request bytes/);
+    const created = first.createProviderDispatchPlan({
+      projectId: project.id,
+      plan,
+      contextManifestId: manifest.id,
+      workflowVersionId: workflow.version.id,
+      runId: run.id,
+      planArtifactId: planArtifact.id,
+      requestArtifactId: requestArtifact.id,
+    });
+    expect(created.id).toBe(plan.planId);
+    expect(created.planHash).toHaveLength(64);
+    expect(created.status).toBe("planned");
+    expect(first.listProviderDispatchArtifacts(plan.planId).map((item) => item.role)).toEqual(["plan", "request"]);
+    expect(() => first.createProviderDispatchPlan({ projectId: otherProject.id, plan }))
+      .toThrow(/prompt binding does not match/);
+    expect(() => first.appendProviderDispatchEvent(plan.planId, {
+      eventType: "request_dispatched" as never,
+      safeDetails: {},
+    })).toThrow(/invalid provider dispatch event type/);
+    expect(() => first.appendProviderDispatchEvent(plan.planId, {
+      eventType: "dispatch_failed",
+      safeDetails: { authorization: "Bearer sk-never-store-this" },
+    })).toThrow(/unsafe provider metadata field|credential-like/);
+    expect(() => first.recordProviderDispatchConsent(plan.planId, 0, {
+      planHash: created.planHash, authorityRef: "forged-system", actor: "system",
+    } as never)).toThrow(/local human user/);
+    expect(() => first.recordProviderDispatchConsent(plan.planId, 0, {
+      planHash: "0".repeat(64), authorityRef: "local-user:provider-dispatch",
+    })).toThrow(/exact plan hash/);
+    const consented = first.recordProviderDispatchConsent(plan.planId, 0, {
+      planHash: created.planHash,
+      authorityRef: "local-user:provider-dispatch",
+      actor: "local_user",
+    });
+    expect(consented.consent.consentHash).toBe(plan.consentHash);
+    expect(() => first.recordProviderDispatchConsent(plan.planId, 0, {
+      planHash: created.planHash, authorityRef: "local-user:provider-dispatch",
+    })).toThrow(RevisionConflictError);
+    first.quickCheck();
+    first.close();
+
+    const resumed = new PowRepository(path);
+    expect(resumed.getProviderDispatchPlan(plan.planId)).toMatchObject({ status: "consented", rowVersion: 1 });
+    expect(resumed.getProviderDispatchConsent(plan.planId)).toEqual(consented.consent);
+    expect(resumed.consumeProviderDispatchConsent(plan.planId, "0".repeat(64))).toBe(false);
+    expect(resumed.consumeProviderDispatchConsent(plan.planId, plan.consentHash)).toBe(true);
+    expect(resumed.consumeProviderDispatchConsent(plan.planId, plan.consentHash)).toBe(false);
+    const dispatching = resumed.getProviderDispatchPlan(plan.planId);
+    expect(dispatching).toMatchObject({ status: "dispatching", rowVersion: 2 });
+
+    const text = "Provider result with no retained raw response.";
+    const outputBlob = store.putBytes(Buffer.from(text, "utf8"));
+    const outputArtifact = resumed.registerArtifact({
+      id: newId(), workspaceId: workspace.id, projectId: project.id, blobHash: outputBlob.hash,
+      byteSize: outputBlob.byteSize, mediaType: "text/plain", kind: "provider_output", sensitivity: "internal",
+      provenance: { planId: plan.planId }, createdAt: nowInstant(), createdBy: "local_user",
+    });
+    const providerOutcome = ProviderSuccessSchema.parse({
+      status: "succeeded",
+      provider: plan.provider,
+      model: plan.model,
+      requestId: "req_safe_123",
+      text,
+      usage: { inputTokens: 20, outputTokens: 10, totalTokens: 30 },
+      costMicrousd: 17,
+      finishReason: "stop",
+      consentHash: plan.consentHash,
+      quarantined: false,
+    });
+    const completed = resumed.completeProviderDispatch(plan.planId, dispatching?.rowVersion ?? -1, {
+      status: "succeeded",
+      latencyMs: 321,
+      providerOutcome,
+      safeMetadata: { httpStatus: 200, adapter: "openai_responses" },
+      event: { eventType: "response_received", safeDetails: { finishReason: "stop" } },
+      outputArtifactId: outputArtifact.id,
+    });
+    expect(completed.outcome).toMatchObject({
+      status: "succeeded", providerRequestId: "req_safe_123", inputTokens: 20,
+      outputTokens: 10, costMicrousd: 17, latencyMs: 321,
+    });
+    expect(() => resumed.completeProviderDispatch(plan.planId, 2, {
+      status: "succeeded", latencyMs: 1, providerOutcome,
+      event: { eventType: "response_received" }, outputArtifactId: outputArtifact.id,
+    })).toThrow(RevisionConflictError);
+    expect(resumed.listProviderDispatchEvents(plan.planId).map((event) => event.eventType)).toEqual([
+      "plan_created", "consent_recorded", "dispatch_started", "response_received",
+    ]);
+    expect(resumed.listProviderDispatchArtifacts(plan.planId).map((item) => item.role)).toEqual([
+      "plan", "request", "output",
+    ]);
+    expect(store.readBytes(outputBlob.hash).toString("utf8")).toBe(text);
+    expect(() => resumed.sqlite.prepare(
+      "UPDATE provider_dispatch_plans SET model = 'tampered' WHERE id = ?",
+    ).run(plan.planId)).toThrow(/immutable/);
+    expect(() => resumed.sqlite.prepare(
+      "DELETE FROM provider_dispatch_events WHERE plan_id = ?",
+    ).run(plan.planId)).toThrow(/append-only/);
+    expect(() => resumed.sqlite.prepare(
+      "UPDATE provider_dispatch_outcomes SET cost_microusd = 0 WHERE plan_id = ?",
+    ).run(plan.planId)).toThrow(/immutable/);
+    resumed.close();
+
+    const reopened = new PowRepository(path);
+    expect(reopened.getProviderDispatchPlan(plan.planId)).toMatchObject({ status: "succeeded", rowVersion: 3 });
+    expect(reopened.getProviderDispatchOutcome(plan.planId)).toEqual(completed.outcome);
+    expect(JSON.stringify(reopened.getProviderDispatchOutcome(plan.planId))).not.toContain("Provider result");
+    reopened.sqlite.prepare("UPDATE artifacts SET media_type = 'application/json' WHERE id = ?").run(outputArtifact.id);
+    expect(() => reopened.listProviderDispatchArtifacts(plan.planId)).toThrow(ArtifactIntegrityError);
+    reopened.close();
+  });
+
+  it("rejects expired provider consent and unsafe raw provider failures", () => {
+    const repository = new PowRepository(join(temporaryRoot(), "pow.sqlite3"));
+    const workspace = repository.createWorkspace("Primary");
+    const { project } = repository.createProject(workspace.id, brief());
+    const prompt = repository.createPromptTemplate(project.id, promptContent(), { name: "Evidence analyst" });
+    const registry = createProviderRegistry([{
+      provider: "anthropic",
+      model: "claude-safe",
+      credential: { provider: "anthropic", environmentVariable: "ANTHROPIC_API_KEY" },
+      inputMicrousdPerMillionTokens: 100,
+      outputMicrousdPerMillionTokens: 500,
+      maxInputTokens: 100_000,
+      maxOutputTokens: 2_000,
+      allowedTools: [],
+      supportsTemperature: true,
+    }]);
+    const createdAt = new Date(Date.now() - 10 * 60_000).toISOString();
+    const credentialBearing = makeProviderDispatchPlan({
+      schemaVersion: "1.0.0", provider: "anthropic", model: "claude-safe",
+      prompt: { templateId: prompt.template.id, versionId: prompt.version.id, versionHash: prompt.version.contentHash },
+      workflow: null, context: null,
+      renderedDeveloperInstructions: "Safe instructions",
+      renderedUserInput: "Authorization: Bearer sk-never-persist-this-value",
+      settings: { maxOutputTokens: 100, temperatureBps: 0, timeoutMs: 10_000 }, tools: [],
+      policy: { networkAccess: "provider_only", writeActions: "forbidden", rawResponseRetention: "forbidden" },
+      ceilings: { maxInputTokens: 1_000, maxOutputTokens: 100, maxCostMicrousd: 1_000 },
+    }, registry);
+    expect(() => repository.createProviderDispatchPlan({ projectId: project.id, plan: credentialBearing }))
+      .toThrow(/credential-like material|authorization header/);
+    const expired = makeProviderDispatchPlan({
+      schemaVersion: "1.0.0", provider: "anthropic", model: "claude-safe",
+      prompt: { templateId: prompt.template.id, versionId: prompt.version.id, versionHash: prompt.version.contentHash },
+      workflow: null, context: null,
+      renderedDeveloperInstructions: "Safe instructions", renderedUserInput: "Safe input",
+      settings: { maxOutputTokens: 100, temperatureBps: 0, timeoutMs: 10_000 }, tools: [],
+      policy: { networkAccess: "provider_only", writeActions: "forbidden", rawResponseRetention: "forbidden" },
+      ceilings: { maxInputTokens: 1_000, maxOutputTokens: 100, maxCostMicrousd: 1_000 },
+    }, registry, {
+      planId: newId(), createdAt, expiresAt: new Date(Date.parse(createdAt) + 5 * 60_000).toISOString(),
+    });
+    const plan = repository.createProviderDispatchPlan({ projectId: project.id, plan: expired });
+    expect(() => repository.recordProviderDispatchConsent(plan.id, 0, {
+      planHash: plan.planHash, authorityRef: "local-user:provider-dispatch",
+    })).toThrow(/expired/);
+    expect(() => repository.appendProviderDispatchEvent(plan.id, {
+      eventType: "dispatch_failed",
+      safeDetails: { errorBody: { message: "raw provider body" } },
+    })).toThrow(/unsafe provider metadata field/);
     repository.close();
   });
 

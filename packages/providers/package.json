@@ -1,0 +1,16 @@
+{
+  "name": "@pow/providers",
+  "version": "0.4.0-m4",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run src/index.test.ts"
+  },
+  "dependencies": {
+    "@pow/domain": "workspace:*",
+    "@pow/prompt-engine": "workspace:*",
+    "zod": "4.4.3"
+  }
+}

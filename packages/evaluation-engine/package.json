@@ -1,0 +1,23 @@
+{
+  "name": "@pow/evaluation-engine",
+  "version": "0.5.0-m5",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run src/index.test.ts"
+  },
+  "dependencies": {
+    "@pow/domain": "workspace:*",
+    "@pow/prompt-engine": "workspace:*",
+    "zod": "4.4.3"
+  },
+  "devDependencies": {
+    "@types/node": "24.13.3",
+    "typescript": "5.9.3",
+    "vitest": "4.1.10"
+  }
+}

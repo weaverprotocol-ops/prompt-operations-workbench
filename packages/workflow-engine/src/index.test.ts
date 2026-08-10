@@ -82,8 +82,13 @@ describe("deterministic local execution", () => {
     });
     expect(first.status).toBe("awaiting_approval");
     expect(first.currentStepIndex).toBe(6);
-    expect(first.pendingApprovalStepId).toBe("approve");
-    expect(Object.keys(first.outputs)).toEqual(["collect", "context", "draft", "shape", "validate", "evaluate"]);
+      expect(first.pendingApprovalStepId).toBe("approve");
+      expect(Object.keys(first.outputs)).toEqual(["collect", "context", "draft", "shape", "validate", "evaluate"]);
+      expect(first.outputs.evaluate).toEqual({
+        status: "not_evaluated",
+        passed: null,
+        reason: "Use Evaluation Lab with a frozen rubric and immutable output artifact.",
+      });
 
     const last = first.events.at(-1);
     expect(last?.type).toBe("approval_requested");

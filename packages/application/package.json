@@ -1,18 +1,20 @@
 {
   "name": "@pow/application",
-  "version": "0.3.0-m3",
+  "version": "0.5.0-m5",
   "private": true,
   "type": "module",
   "exports": "./src/index.ts",
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run src/index.test.ts"
+    "test": "vitest run"
   },
   "dependencies": {
     "@pow/context-engine": "workspace:*",
     "@pow/domain": "workspace:*",
+    "@pow/evaluation-engine": "workspace:*",
     "@pow/export-import": "workspace:*",
     "@pow/prompt-engine": "workspace:*",
+    "@pow/providers": "workspace:*",
     "@pow/storage-sqlite": "workspace:*",
     "@pow/workflow-engine": "workspace:*"
   },

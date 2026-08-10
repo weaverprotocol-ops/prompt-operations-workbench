@@ -1,6 +1,6 @@
 {
   "name": "@pow/web",
-  "version": "0.3.0-m3",
+  "version": "0.5.0-m5",
   "private": true,
   "scripts": {
     "dev": "node server/loopback.mjs dev",

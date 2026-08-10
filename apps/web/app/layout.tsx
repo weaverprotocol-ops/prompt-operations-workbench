@@ -5,7 +5,7 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "Prompt Operations Workbench",
-  description: "A private, local workspace for governed prompts, workflows, and explainable mock runs.",
+  description: "A private workspace for governed prompts, explainable workflows, and consent-bound provider dispatch.",
 };
 
 export default function RootLayout({ children }: Readonly<{ children: ReactNode }>) {

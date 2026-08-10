@@ -2,6 +2,8 @@
 
 import { type FormEvent, useEffect, useMemo, useState } from "react";
 
+import { EvaluationLab } from "./components/evaluation-lab";
+
 type Sensitivity = "public" | "internal" | "confidential" | "restricted";
 type Provider = "openai" | "claude" | "gemini";
 type OutputKind = "text" | "markdown" | "json";
@@ -155,6 +157,51 @@ interface WorkflowRunView {
   pendingApproval: { stepId: string; stepName: string } | null;
 }
 
+interface ProviderProfileView {
+  id: string;
+  label: string;
+  provider: "openai" | "anthropic";
+  model: string;
+  inputMicrousdPerMillion: number;
+  outputMicrousdPerMillion: number;
+  configured: boolean;
+}
+
+interface ContextManifestView {
+  id: string;
+  itemCount: number;
+  totalTokenEstimate: number;
+  sensitivities: string[];
+  items: Array<{ order: number; itemRevisionId: string; hash: string; sensitivity: string; tokenEstimate: number }>;
+}
+
+interface ProviderDispatchPlanView {
+  planId: string;
+  expiresAt: string;
+  consentHash: string;
+  profile: ProviderProfileView;
+  prompt: { templateId: string; versionId: string; revisionNumber: number; name: string; contentHash: string };
+  context: ContextManifestView | null;
+  instructionText: string;
+  dataText: string;
+  requestPreview: string;
+  settings: { estimatedInputTokens: number; maxInputTokens: number; maxOutputTokens: number; temperatureBps: number | null; tools: string[]; networkAccess: string };
+  estimatedMaximumCostMicrousd: number;
+  approvedBudgetMicrousd: number;
+}
+
+interface ProviderDispatchOutcomeView {
+  planId: string;
+  status: "succeeded" | "quarantined" | "failed";
+  output: string | null;
+  inputTokens: number;
+  outputTokens: number;
+  costMicrousd: number;
+  latencyMs: number;
+  finishReason: string | null;
+  errorCode: string | null;
+}
+
 interface ApiError {
   error?: { code?: string; message?: string };
 }
@@ -274,6 +321,20 @@ export default function CommandCenter() {
   const [labMessage, setLabMessage] = useState<string | null>(null);
   const [labMessageIsError, setLabMessageIsError] = useState(false);
 
+  const [providerProfiles, setProviderProfiles] = useState<ProviderProfileView[]>([]);
+  const [providerHandles, setProviderHandles] = useState({ openai: false, anthropic: false });
+  const [contextManifests, setContextManifests] = useState<ContextManifestView[]>([]);
+  const [selectedProfileId, setSelectedProfileId] = useState("");
+  const [dispatchContextId, setDispatchContextId] = useState("");
+  const [dispatchBudgetMicrousd, setDispatchBudgetMicrousd] = useState(100_000);
+  const [dispatchMaxOutputTokens, setDispatchMaxOutputTokens] = useState(2_048);
+  const [dispatchPlan, setDispatchPlan] = useState<ProviderDispatchPlanView | null>(null);
+  const [dispatchOutcome, setDispatchOutcome] = useState<ProviderDispatchOutcomeView | null>(null);
+  const [dispatchConsent, setDispatchConsent] = useState(false);
+  const [dispatchBusy, setDispatchBusy] = useState(false);
+  const [dispatchMessage, setDispatchMessage] = useState<string | null>(null);
+  const [dispatchMessageIsError, setDispatchMessageIsError] = useState(false);
+
   const selectedProject = useMemo(
     () => projects.find((project) => project.id === selectedProjectId),
     [projects, selectedProjectId],
@@ -328,6 +389,36 @@ export default function CommandCenter() {
         setPromptListState("error");
         setStudioMessageIsError(true);
         setStudioMessage(error instanceof Error ? error.message : "Prompts could not be opened.");
+      });
+    return () => controller.abort();
+  }, [selectedProjectId]);
+
+  useEffect(() => {
+    if (!selectedProjectId) return;
+    const controller = new AbortController();
+    fetch(`/api/v1/providers?projectId=${encodeURIComponent(selectedProjectId)}`, {
+      cache: "no-store",
+      credentials: "same-origin",
+      signal: controller.signal,
+    })
+      .then(async (response) => {
+        const payload = (await response.json()) as {
+          handles?: { openai: boolean; anthropic: boolean };
+          profiles?: ProviderProfileView[];
+          contexts?: ContextManifestView[];
+        } & ApiError;
+        if (!response.ok || !payload.handles || !payload.profiles || !payload.contexts) {
+          throw new Error(apiMessage(payload, "Provider configuration could not be checked."));
+        }
+        setProviderHandles(payload.handles);
+        setProviderProfiles(payload.profiles);
+        setContextManifests(payload.contexts);
+        setSelectedProfileId((current) => current || payload.profiles?.find((profile) => profile.configured)?.id || "");
+      })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        setDispatchMessageIsError(true);
+        setDispatchMessage(error instanceof Error ? error.message : "Provider configuration could not be checked.");
       });
     return () => controller.abort();
   }, [selectedProjectId]);
@@ -403,6 +494,7 @@ export default function CommandCenter() {
     setVariableValues({});
     setPreview(null);
     setStudioMessage(null);
+    invalidateDispatch();
   }
 
   function chooseProject(projectId: string) {
@@ -415,6 +507,7 @@ export default function CommandCenter() {
     setCurrentRun(null);
     setPreview(null);
     setStudioMessage(null);
+    invalidateDispatch();
     setSelectedProjectId(projectId);
   }
 
@@ -434,6 +527,7 @@ export default function CommandCenter() {
       setConstraintsText(payload.prompt.currentVersion.spec.constraints.join("\n"));
       setChangeNote("");
       setVariableValues({});
+      invalidateDispatch();
     } catch (error) {
       setStudioMessageIsError(true);
       setStudioMessage(error instanceof Error ? error.message : "That prompt could not be opened.");
@@ -683,6 +777,78 @@ export default function CommandCenter() {
     }
   }
 
+  function invalidateDispatch() {
+    setDispatchPlan(null);
+    setDispatchOutcome(null);
+    setDispatchConsent(false);
+    setDispatchMessage(null);
+  }
+
+  async function buildDispatchPlan() {
+    if (!selectedPrompt || !selectedProfileId || dispatchBusy) return;
+    setDispatchBusy(true);
+    setDispatchMessage(null);
+    setDispatchMessageIsError(false);
+    setDispatchConsent(false);
+    setDispatchOutcome(null);
+    try {
+      const values = Object.fromEntries(selectedPrompt.currentVersion.spec.variables.map((variable) => [
+        variable.name,
+        variableValues[variable.name] ?? variable.defaultValue ?? "",
+      ]));
+      const response = await fetch("/api/v1/providers", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json", "X-POW-CSRF": csrfToken },
+        body: JSON.stringify({
+          action: "plan",
+          promptVersionId: selectedPrompt.currentVersion.id,
+          profileId: selectedProfileId,
+          variables: values,
+          contextManifestId: dispatchContextId || null,
+          maxOutputTokens: dispatchMaxOutputTokens,
+          approvedBudgetMicrousd: dispatchBudgetMicrousd,
+        }),
+      });
+      const payload = (await response.json()) as { plan?: ProviderDispatchPlanView } & ApiError;
+      if (!response.ok || !payload.plan) throw new Error(apiMessage(payload, "The exact-send review could not be built."));
+      setDispatchPlan(payload.plan);
+      setDispatchMessage("Exact-send review created. Nothing has been sent.");
+    } catch (error) {
+      setDispatchMessageIsError(true);
+      setDispatchMessage(error instanceof Error ? error.message : "The exact-send review could not be built.");
+    } finally {
+      setDispatchBusy(false);
+    }
+  }
+
+  async function executeDispatch() {
+    if (!dispatchPlan || !dispatchConsent || dispatchBusy) return;
+    setDispatchBusy(true);
+    setDispatchMessage(null);
+    setDispatchMessageIsError(false);
+    try {
+      const response = await fetch("/api/v1/providers", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json", "X-POW-CSRF": csrfToken },
+        body: JSON.stringify({ action: "execute", planId: dispatchPlan.planId, consentHash: dispatchPlan.consentHash }),
+      });
+      const payload = (await response.json()) as { outcome?: ProviderDispatchOutcomeView } & ApiError;
+      if (!response.ok || !payload.outcome) throw new Error(apiMessage(payload, "Provider dispatch did not complete."));
+      setDispatchOutcome(payload.outcome);
+      setDispatchConsent(false);
+      setDispatchMessage(payload.outcome.status === "succeeded" ? "Provider dispatch completed and was recorded." : payload.outcome.status === "quarantined" ? "Provider response exceeded the approved ceiling. Output was withheld and the outcome was quarantined." : "Provider dispatch failed safely and was recorded.");
+    } catch (error) {
+      setDispatchConsent(false);
+      setDispatchPlan(null);
+      setDispatchMessageIsError(true);
+      setDispatchMessage(error instanceof Error ? error.message : "Provider dispatch did not complete. Build a fresh review before retrying.");
+    } finally {
+      setDispatchBusy(false);
+    }
+  }
+
   return (
     <main id="main-content" className="command-center">
       <section className="hero" aria-labelledby="welcome-heading">
@@ -782,7 +948,7 @@ export default function CommandCenter() {
 
               <section className="preview-panel" aria-labelledby="preview-heading">
                 <div className="panel-heading"><div><small>Provider-shaped, still offline</small><h3 id="preview-heading">Rendered preview</h3></div><select aria-label="Preview provider" value={provider} onChange={(event) => { setProvider(event.target.value as Provider); setPreview(null); }}><option value="openai">OpenAI</option><option value="claude">Claude</option><option value="gemini">Gemini</option></select></div>
-                {spec.variables.length > 0 ? <div className="preview-variables">{spec.variables.filter((variable) => variable.name.trim()).map((variable, index) => <div className="field" key={index}><label htmlFor={`preview-variable-${index}`}>{variable.name}{variable.required ? " *" : ""}</label><input id={`preview-variable-${index}`} value={variableValues[variable.name] ?? variable.defaultValue ?? ""} onChange={(event) => setVariableValues((current) => ({ ...current, [variable.name]: event.target.value }))} placeholder={variable.description || "Preview value"} /></div>)}</div> : null}
+                {spec.variables.length > 0 ? <div className="preview-variables">{spec.variables.filter((variable) => variable.name.trim()).map((variable, index) => <div className="field" key={index}><label htmlFor={`preview-variable-${index}`}>{variable.name}{variable.required ? " *" : ""}</label><input id={`preview-variable-${index}`} value={variableValues[variable.name] ?? variable.defaultValue ?? ""} onChange={(event) => { setVariableValues((current) => ({ ...current, [variable.name]: event.target.value })); invalidateDispatch(); }} placeholder={variable.description || "Preview value"} /></div>)}</div> : null}
                 <div className="preview-action"><p><strong>No request will be sent.</strong> This shows the exact provider-specific message POW would prepare.</p><button type="button" className="secondary-button" onClick={() => void renderPreview()} disabled={previewing || !spec.objective.trim() || !spec.task.trim()}>{previewing ? "Rendering…" : "Render offline preview"}</button></div>
                 {preview ? <div className="preview-result"><div className="preview-meta"><span>{preview.provider} · {preview.mode}</span>{preview.unresolvedVariables.length > 0 ? <span className="warning">Missing: {preview.unresolvedVariables.join(", ")}</span> : <span>All variables resolved</span>}</div>{preview.warnings.length > 0 ? <ul className="warning-list">{preview.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul> : null}<pre>{preview.rendered}</pre></div> : <div className="preview-empty">Choose a provider, add any sample values, then render a safe local preview.</div>}
               </section>
@@ -837,6 +1003,57 @@ export default function CommandCenter() {
             </section>
           </div>
         </div>}
+      </section>
+      <section className="dispatch-section" aria-labelledby="dispatch-heading">
+        <div className="studio-heading">
+          <div><div className="eyebrow">Milestone 4</div><h2 id="dispatch-heading">Provider Dispatch</h2><p>Review the complete request, cost ceiling, and frozen evidence before granting one-shot consent.</p></div>
+          <div className="dispatch-safety-badge"><span aria-hidden="true">*</span><strong>Nothing sends on preview</strong><small>Consent expires and can be used once</small></div>
+        </div>
+        <div className="provider-status-grid" aria-label="Provider configuration status">
+          {(["openai", "anthropic"] as const).map((providerId) => <article key={providerId} className={`provider-card ${providerHandles[providerId] ? "provider-card-ready" : ""}`}><span className="provider-monogram" aria-hidden="true">{providerId === "openai" ? "O" : "A"}</span><div><strong>{providerId === "openai" ? "OpenAI" : "Anthropic"}</strong><p>{providerHandles[providerId] ? "Server credential handle configured" : "Not configured"}</p></div><span className={`provider-state ${providerHandles[providerId] ? "provider-state-ready" : ""}`}>{providerHandles[providerId] ? "Available" : "Disabled"}</span></article>)}
+        </div>
+        <div className="dispatch-shell">
+          <section className="dispatch-controls" aria-labelledby="dispatch-controls-heading">
+            <div className="panel-heading"><div><small>Server-only configuration</small><h3 id="dispatch-controls-heading">Build exact-send review</h3></div><span className="count-label">No keys exposed</span></div>
+            {!selectedPrompt ? <div className="preview-empty">Open a saved prompt revision in Prompt Studio before planning a provider dispatch.</div> : <>
+              <div className="dispatch-binding"><span><small>Prompt</small><strong>{selectedPrompt.template.name}</strong></span><span><small>Immutable version</small><strong>Revision {selectedPrompt.currentVersion.revisionNumber}</strong><code>{selectedPrompt.currentVersion.id}</code></span></div>
+              <div className="dispatch-control-grid"><div className="field"><label htmlFor="dispatch-profile">Allowlisted model profile</label><select id="dispatch-profile" value={selectedProfileId} onChange={(event) => { setSelectedProfileId(event.target.value); invalidateDispatch(); }}><option value="">Choose a configured profile</option>{providerProfiles.map((profile) => <option key={profile.id} value={profile.id} disabled={!profile.configured}>{profile.label} / {profile.model}{profile.configured ? "" : " (not configured)"}</option>)}</select></div><div className="field"><label htmlFor="dispatch-context">Frozen context</label><select id="dispatch-context" value={dispatchContextId} onChange={(event) => { setDispatchContextId(event.target.value); invalidateDispatch(); }}><option value="">No context will be sent</option>{contextManifests.map((manifest) => <option key={manifest.id} value={manifest.id}>{manifest.itemCount} items / {manifest.totalTokenEstimate} estimated tokens / {manifest.id.slice(0, 12)}...</option>)}</select></div><div className="field"><label htmlFor="dispatch-max-tokens">Approved output-token ceiling</label><input id="dispatch-max-tokens" type="number" min={1} max={1000000} value={dispatchMaxOutputTokens} onChange={(event) => { setDispatchMaxOutputTokens(Number(event.target.value)); invalidateDispatch(); }} /></div><div className="field"><label htmlFor="dispatch-budget">Approved cost ceiling (micro-USD)</label><input id="dispatch-budget" type="number" min={0} max={1000000000} value={dispatchBudgetMicrousd} onChange={(event) => { setDispatchBudgetMicrousd(Number(event.target.value)); invalidateDispatch(); }} /><small>{dispatchBudgetMicrousd.toLocaleString()} micro-USD = ${(dispatchBudgetMicrousd / 1_000_000).toFixed(4)}. This controls preflight and output release, not provider billing.</small></div></div>
+              {selectedPrompt.currentVersion.spec.variables.length > 0 ? <div className="dispatch-variables"><strong>Exact runtime variables</strong><div>{selectedPrompt.currentVersion.spec.variables.map((variable) => <div className="field" key={variable.name}><label htmlFor={`dispatch-${variable.name}`}>{variable.name}{variable.required ? " *" : ""}</label><input id={`dispatch-${variable.name}`} maxLength={8000} value={variableValues[variable.name] ?? variable.defaultValue ?? ""} onChange={(event) => { setVariableValues((current) => ({ ...current, [variable.name]: event.target.value })); invalidateDispatch(); }} /></div>)}</div></div> : <p className="dispatch-none">This prompt has no runtime variables.</p>}
+              <button className="primary-button" type="button" onClick={() => void buildDispatchPlan()} disabled={dispatchBusy || !selectedProfileId || !csrfToken}>{dispatchBusy ? "Building review..." : "Preview exact send"}</button>
+            </>}
+            {dispatchMessage ? <div className={`message ${dispatchMessageIsError ? "message-error" : ""}`} role={dispatchMessageIsError ? "alert" : "status"}>{dispatchMessage}</div> : null}
+          </section>
+
+          <section className="exact-send-panel" aria-labelledby="exact-send-heading">
+            <div className="panel-heading"><div><small>Complete request, never truncated</small><h3 id="exact-send-heading">Exact-send review</h3></div>{dispatchPlan ? <time className="expiry-pill" dateTime={dispatchPlan.expiresAt}>Expires {new Date(dispatchPlan.expiresAt).toLocaleTimeString()}</time> : null}</div>
+            {!dispatchPlan ? <div className="preview-empty">Choose the exact model, context, variables, token ceiling, and budget. Previewing persists an immutable plan but makes no network request.</div> : <div className="dispatch-plan">
+              <div className="dispatch-summary-grid"><span><small>Provider / model</small><strong>{dispatchPlan.profile.provider} / {dispatchPlan.profile.model}</strong></span><span><small>Frozen prompt</small><strong>Revision {dispatchPlan.prompt.revisionNumber}</strong><code>{dispatchPlan.prompt.versionId}</code></span><span><small>Estimated input / ceiling</small><strong>{dispatchPlan.settings.estimatedInputTokens.toLocaleString()} / {dispatchPlan.settings.maxInputTokens.toLocaleString()} tokens</strong><small>Output ceiling: {dispatchPlan.settings.maxOutputTokens.toLocaleString()} tokens</small></span><span><small>Maximum estimated cost</small><strong>${(dispatchPlan.estimatedMaximumCostMicrousd / 1_000_000).toFixed(6)}</strong><small>{dispatchPlan.estimatedMaximumCostMicrousd.toLocaleString()} micro-USD</small></span><span><small>Tools / network</small><strong>{dispatchPlan.settings.tools.length === 0 ? "No tools" : dispatchPlan.settings.tools.join(", ")}</strong><small>{dispatchPlan.settings.networkAccess}</small></span></div>
+              <div className="context-review"><h4>Context being sent</h4>{dispatchPlan.context === null ? <div className="no-context"><strong>No context</strong><p>Only the rendered prompt and runtime variables will be sent.</p></div> : <><div className="context-review-meta"><code>{dispatchPlan.context.id}</code><span>{dispatchPlan.context.totalTokenEstimate} estimated tokens</span><span>{dispatchPlan.context.sensitivities.join(", ")}</span></div><ol>{dispatchPlan.context.items.map((item) => <li key={`${item.order}-${item.itemRevisionId}`}><span>{item.order + 1}</span><div><strong>{item.itemRevisionId}</strong><code>{item.hash}</code></div><small>{item.sensitivity} / {item.tokenEstimate} tokens</small></li>)}</ol></>}</div>
+              <details className="exact-section" open><summary>Developer instructions / complete</summary><pre>{dispatchPlan.instructionText}</pre></details>
+              <details className="exact-section" open><summary>User data and context / complete</summary><pre>{dispatchPlan.dataText}</pre></details>
+              <details className="exact-section"><summary>Provider request body / complete</summary><pre>{dispatchPlan.requestPreview}</pre></details>
+              <div className="consent-hash"><small>Consent hash</small><code>{dispatchPlan.consentHash}</code><small>Plan {dispatchPlan.planId}</small></div>
+              {dispatchPlan.profile.provider === "openai" ? <p className="provider-policy-note"><strong>OpenAI request setting:</strong> <code>store: false</code>. This is a request setting, not a promise of zero provider-side retention. Review the provider’s current data-handling policy before dispatch.</p> : <p className="provider-policy-note">Provider-side processing and retention are governed by the provider’s current data-handling policy. Review it before dispatch.</p>}
+              <label className="dispatch-consent"><input type="checkbox" checked={dispatchConsent} onChange={(event) => setDispatchConsent(event.target.checked)} /><span>I approve this exact one-shot request, frozen context, model, input/output token ceilings, and cost ceiling. The cost is a preflight estimate and post-response release limit, not a guaranteed provider billing cap. Any change requires a fresh review.</span></label>
+              <button className="dispatch-button" type="button" onClick={() => void executeDispatch()} disabled={dispatchBusy || !dispatchConsent}>{dispatchBusy ? "Dispatching..." : `Consent and send once / ceiling $${(dispatchPlan.approvedBudgetMicrousd / 1_000_000).toFixed(4)}`}</button>
+            </div>}
+          </section>
+        </div>
+        {dispatchOutcome ? <section className={`dispatch-outcome dispatch-outcome-${dispatchOutcome.status}`} aria-labelledby="dispatch-outcome-heading"><div><small>Recorded provider outcome</small><h3 id="dispatch-outcome-heading">{dispatchOutcome.status === "succeeded" ? "Dispatch succeeded" : dispatchOutcome.status === "quarantined" ? "Response quarantined / output withheld" : "Dispatch failed safely"}</h3></div><div className="outcome-metrics"><span><small>Input tokens</small><strong>{dispatchOutcome.inputTokens.toLocaleString()}</strong></span><span><small>Output tokens</small><strong>{dispatchOutcome.outputTokens.toLocaleString()}</strong></span><span><small>Actual cost</small><strong>${(dispatchOutcome.costMicrousd / 1_000_000).toFixed(6)}</strong></span><span><small>Latency</small><strong>{dispatchOutcome.latencyMs} ms</strong></span><span><small>Finish</small><strong>{dispatchOutcome.finishReason ?? dispatchOutcome.errorCode ?? "Recorded"}</strong></span></div>{dispatchOutcome.output ? <div className="provider-output"><small>Validated output</small><pre>{dispatchOutcome.output}</pre></div> : dispatchOutcome.status === "quarantined" ? <p className="quarantine-note">The provider response was not released because actual tokens or cost exceeded the exact approved ceiling.</p> : null}</section> : null}
+      </section>
+      <section className="evaluation-section" aria-labelledby="evaluation-heading">
+        <div className="studio-heading">
+          <div><div className="eyebrow">Milestone 5</div><h2 id="evaluation-heading">Evaluation Lab</h2><p>Measure saved outputs with human judgment, deterministic checks, and complete baseline-versus-candidate evidence.</p></div>
+          <div className="offline-badge"><span aria-hidden="true">✓</span><strong>Observational only</strong><small>No provider call or automatic promotion</small></div>
+        </div>
+        <EvaluationLab
+          selectedProjectId={selectedProjectId}
+          csrfToken={csrfToken}
+          promptOptions={prompts.map((prompt) => ({ templateId: prompt.id, versionId: prompt.versionId, label: `${prompt.name} · revision ${prompt.revisionNumber}` }))}
+          workflowOptions={workflows.map((workflow) => ({ templateId: workflow.id, versionId: "", label: `${workflow.name} · revision ${workflow.revisionNumber}` }))}
+          currentRun={currentRun ? { id: currentRun.id, artifacts: currentRun.artifacts.map((artifact) => ({ id: artifact.id, name: artifact.name })) } : null}
+          currentProviderPlanId={dispatchOutcome?.planId ?? dispatchPlan?.planId ?? null}
+        />
       </section>
     </main>
   );

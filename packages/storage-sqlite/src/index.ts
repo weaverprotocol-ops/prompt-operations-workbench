@@ -53,6 +53,14 @@ import {
   type PromptVersionContent,
 } from "@pow/prompt-engine";
 import {
+  ProviderDispatchOutcomeSchema,
+  ProviderDispatchPlanSchema,
+  providerRequestPreviewBytes,
+  providerDispatchPlanHash,
+  type ProviderDispatchOutcome as CanonicalProviderDispatchOutcome,
+  type ProviderDispatchPlan,
+} from "@pow/providers";
+import {
   WorkflowSpecSchema,
   storedRunEventHash,
   workflowSpecHash,
@@ -443,6 +451,114 @@ BEGIN SELECT RAISE(ABORT, 'workflow run artifacts are immutable'); END;
 const WORKFLOW_MIGRATION_ID = "0002_m3_workflow_runs";
 const WORKFLOW_MIGRATION_HASH = hashBytes(Buffer.from(WORKFLOW_SCHEMA_SQL, "utf8"));
 
+const PROVIDER_DISPATCH_SCHEMA_SQL = `
+CREATE TABLE provider_dispatch_plans (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  expires_at TEXT NOT NULL,
+  provider TEXT NOT NULL, model TEXT NOT NULL,
+  prompt_template_id TEXT REFERENCES prompt_templates(id) ON DELETE RESTRICT,
+  prompt_version_id TEXT REFERENCES prompt_versions(id) ON DELETE RESTRICT,
+  context_manifest_id TEXT REFERENCES context_manifests(id) ON DELETE RESTRICT,
+  workflow_version_id TEXT REFERENCES workflow_versions(id) ON DELETE RESTRICT,
+  run_id TEXT REFERENCES workflow_runs(id) ON DELETE RESTRICT,
+  plan_json TEXT NOT NULL CHECK(json_valid(plan_json)), plan_hash TEXT NOT NULL,
+  created_at TEXT NOT NULL, created_by TEXT NOT NULL CHECK(created_by = 'local_user')
+);
+CREATE TABLE provider_dispatch_heads (
+  plan_id TEXT PRIMARY KEY REFERENCES provider_dispatch_plans(id) ON DELETE CASCADE,
+  status TEXT NOT NULL CHECK(status IN ('planned','consented','dispatching','succeeded','quarantined','failed','cancelled')),
+  row_version INTEGER NOT NULL CHECK(row_version >= 0), updated_at TEXT NOT NULL
+);
+CREATE TABLE provider_dispatch_consents (
+  id TEXT PRIMARY KEY, plan_id TEXT NOT NULL UNIQUE REFERENCES provider_dispatch_plans(id) ON DELETE CASCADE,
+  plan_hash TEXT NOT NULL, authority_ref TEXT NOT NULL,
+  actor TEXT NOT NULL CHECK(actor = 'local_user'), consented_at TEXT NOT NULL,
+  consent_hash TEXT NOT NULL, record_hash TEXT NOT NULL
+);
+CREATE TABLE provider_dispatch_events (
+  id TEXT PRIMARY KEY, plan_id TEXT NOT NULL REFERENCES provider_dispatch_plans(id) ON DELETE CASCADE,
+  sequence INTEGER NOT NULL CHECK(sequence > 0), event_type TEXT NOT NULL,
+  safe_details_json TEXT NOT NULL CHECK(json_valid(safe_details_json)),
+  previous_event_hash TEXT, event_hash TEXT NOT NULL, created_at TEXT NOT NULL,
+  UNIQUE(plan_id, sequence), UNIQUE(plan_id, event_hash)
+);
+CREATE TABLE provider_dispatch_outcomes (
+  id TEXT PRIMARY KEY, plan_id TEXT NOT NULL UNIQUE REFERENCES provider_dispatch_plans(id) ON DELETE CASCADE,
+  status TEXT NOT NULL CHECK(status IN ('succeeded','quarantined','failed','cancelled')),
+  provider_request_id TEXT, input_tokens INTEGER NOT NULL CHECK(input_tokens >= 0),
+  output_tokens INTEGER NOT NULL CHECK(output_tokens >= 0), cached_input_tokens INTEGER NOT NULL CHECK(cached_input_tokens >= 0),
+  cost_microusd INTEGER NOT NULL CHECK(cost_microusd >= 0), latency_ms INTEGER NOT NULL CHECK(latency_ms >= 0),
+  finish_reason TEXT, error_category TEXT, error_code TEXT, retryable INTEGER,
+  safe_metadata_json TEXT NOT NULL CHECK(json_valid(safe_metadata_json)), outcome_hash TEXT NOT NULL,
+  completed_at TEXT NOT NULL
+);
+CREATE TABLE provider_dispatch_artifacts (
+  plan_id TEXT NOT NULL REFERENCES provider_dispatch_plans(id) ON DELETE CASCADE,
+  role TEXT NOT NULL CHECK(role IN ('plan','request','output')),
+  artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE RESTRICT,
+  content_hash TEXT NOT NULL, byte_size INTEGER NOT NULL CHECK(byte_size >= 0), media_type TEXT NOT NULL,
+  created_at TEXT NOT NULL, PRIMARY KEY(plan_id, role), UNIQUE(plan_id, artifact_id)
+);
+CREATE INDEX idx_provider_plans_project ON provider_dispatch_plans(project_id, created_at, id);
+CREATE INDEX idx_provider_events_plan ON provider_dispatch_events(plan_id, sequence);
+CREATE TRIGGER provider_dispatch_plans_validate_scope BEFORE INSERT ON provider_dispatch_plans
+BEGIN
+  SELECT CASE WHEN (NEW.prompt_template_id IS NULL) <> (NEW.prompt_version_id IS NULL)
+    THEN RAISE(ABORT, 'provider plan prompt references must be paired') END;
+  SELECT CASE WHEN NEW.prompt_version_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM prompt_versions pv JOIN prompt_templates pt ON pt.id = pv.template_id
+    WHERE pv.id = NEW.prompt_version_id AND pt.id = NEW.prompt_template_id AND pt.project_id = NEW.project_id
+  ) THEN RAISE(ABORT, 'provider plan prompt is outside project scope') END;
+  SELECT CASE WHEN NEW.context_manifest_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM context_manifests cm
+    JOIN context_pack_versions cpv ON cpv.id = cm.context_pack_version_id
+    JOIN context_packs cp ON cp.id = cpv.pack_id
+    WHERE cm.id = NEW.context_manifest_id AND cp.project_id = NEW.project_id
+  ) THEN RAISE(ABORT, 'provider plan context manifest is outside project scope') END;
+  SELECT CASE WHEN NEW.workflow_version_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM workflow_versions wv JOIN workflow_templates wt ON wt.id = wv.template_id
+    WHERE wv.id = NEW.workflow_version_id AND wt.project_id = NEW.project_id
+  ) THEN RAISE(ABORT, 'provider plan workflow is outside project scope') END;
+  SELECT CASE WHEN NEW.run_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM workflow_runs wr
+    WHERE wr.id = NEW.run_id AND wr.project_id = NEW.project_id
+      AND (NEW.workflow_version_id IS NULL OR wr.workflow_version_id = NEW.workflow_version_id)
+  ) THEN RAISE(ABORT, 'provider plan run is outside project scope') END;
+END;
+CREATE TRIGGER provider_dispatch_artifacts_validate BEFORE INSERT ON provider_dispatch_artifacts
+BEGIN
+  SELECT CASE WHEN NOT EXISTS (
+    SELECT 1 FROM provider_dispatch_plans pdp JOIN projects p ON p.id = pdp.project_id
+    JOIN artifacts a ON a.id = NEW.artifact_id
+    WHERE pdp.id = NEW.plan_id AND a.workspace_id = p.workspace_id
+      AND (a.project_id IS NULL OR a.project_id = pdp.project_id)
+      AND a.blob_hash = NEW.content_hash AND a.byte_size = NEW.byte_size AND a.media_type = NEW.media_type
+  ) THEN RAISE(ABORT, 'provider dispatch artifact integrity or project scope mismatch') END;
+END;
+CREATE TRIGGER provider_dispatch_plans_no_update BEFORE UPDATE ON provider_dispatch_plans
+BEGIN SELECT RAISE(ABORT, 'provider dispatch plans are immutable'); END;
+CREATE TRIGGER provider_dispatch_plans_no_delete BEFORE DELETE ON provider_dispatch_plans
+BEGIN SELECT RAISE(ABORT, 'provider dispatch plans are immutable'); END;
+CREATE TRIGGER provider_dispatch_consents_no_update BEFORE UPDATE ON provider_dispatch_consents
+BEGIN SELECT RAISE(ABORT, 'provider dispatch consents are immutable'); END;
+CREATE TRIGGER provider_dispatch_consents_no_delete BEFORE DELETE ON provider_dispatch_consents
+BEGIN SELECT RAISE(ABORT, 'provider dispatch consents are immutable'); END;
+CREATE TRIGGER provider_dispatch_events_no_update BEFORE UPDATE ON provider_dispatch_events
+BEGIN SELECT RAISE(ABORT, 'provider dispatch events are append-only'); END;
+CREATE TRIGGER provider_dispatch_events_no_delete BEFORE DELETE ON provider_dispatch_events
+BEGIN SELECT RAISE(ABORT, 'provider dispatch events are append-only'); END;
+CREATE TRIGGER provider_dispatch_outcomes_no_update BEFORE UPDATE ON provider_dispatch_outcomes
+BEGIN SELECT RAISE(ABORT, 'provider dispatch outcomes are immutable'); END;
+CREATE TRIGGER provider_dispatch_outcomes_no_delete BEFORE DELETE ON provider_dispatch_outcomes
+BEGIN SELECT RAISE(ABORT, 'provider dispatch outcomes are immutable'); END;
+CREATE TRIGGER provider_dispatch_artifacts_no_update BEFORE UPDATE ON provider_dispatch_artifacts
+BEGIN SELECT RAISE(ABORT, 'provider dispatch artifacts are immutable'); END;
+CREATE TRIGGER provider_dispatch_artifacts_no_delete BEFORE DELETE ON provider_dispatch_artifacts
+BEGIN SELECT RAISE(ABORT, 'provider dispatch artifacts are immutable'); END;
+`;
+const PROVIDER_DISPATCH_MIGRATION_ID = "0003_m4_provider_dispatch";
+const PROVIDER_DISPATCH_MIGRATION_HASH = hashBytes(Buffer.from(PROVIDER_DISPATCH_SCHEMA_SQL, "utf8"));
+
 const parseJson = (value: string): unknown => JSON.parse(value) as unknown;
 
 export const PROMPT_VERSION_STATES = ["draft", "candidate", "canonical", "archived"] as const;
@@ -598,6 +714,135 @@ export interface RecordApprovalDecisionInput {
   event: WorkflowRunEvent;
 }
 
+export const PROVIDER_DISPATCH_STATUSES = [
+  "planned", "consented", "dispatching", "succeeded", "quarantined", "failed", "cancelled",
+] as const;
+export type ProviderDispatchStatus = (typeof PROVIDER_DISPATCH_STATUSES)[number];
+
+export interface ProviderDispatchRecord {
+  id: string;
+  projectId: string;
+  expiresAt: string;
+  provider: string;
+  model: string;
+  promptTemplateId: string | null;
+  promptVersionId: string | null;
+  contextManifestId: string | null;
+  workflowVersionId: string | null;
+  runId: string | null;
+  plan: ProviderDispatchPlan;
+  planHash: string;
+  status: ProviderDispatchStatus;
+  rowVersion: number;
+  createdAt: string;
+  createdBy: "local_user";
+  updatedAt: string;
+}
+
+export interface CreateProviderDispatchPlanInput {
+  projectId: string;
+  plan: ProviderDispatchPlan;
+  promptTemplateId?: string | null;
+  promptVersionId?: string | null;
+  contextManifestId?: string | null;
+  workflowVersionId?: string | null;
+  runId?: string | null;
+  planArtifactId?: string | null;
+  requestArtifactId?: string | null;
+}
+
+export interface ProviderDispatchConsent {
+  id: string;
+  planId: string;
+  planHash: string;
+  authorityRef: string;
+  actor: "local_user";
+  consentedAt: string;
+  consentHash: string;
+  recordHash: string;
+}
+
+export interface RecordProviderDispatchConsentInput {
+  planHash: string;
+  authorityRef: string;
+  actor?: "local_user";
+}
+
+export const PROVIDER_DISPATCH_EVENT_TYPES = [
+  "plan_created", "consent_recorded", "dispatch_started", "response_received", "dispatch_quarantined",
+  "dispatch_failed", "dispatch_cancelled",
+] as const;
+export type ProviderDispatchEventType = (typeof PROVIDER_DISPATCH_EVENT_TYPES)[number];
+
+export interface ProviderDispatchEvent {
+  id: string;
+  planId: string;
+  sequence: number;
+  eventType: ProviderDispatchEventType;
+  safeDetails: Record<string, unknown>;
+  previousEventHash: string | null;
+  eventHash: string;
+  createdAt: string;
+}
+
+export interface AppendProviderDispatchEventInput {
+  eventType: ProviderDispatchEventType;
+  safeDetails?: Record<string, unknown>;
+}
+
+export interface ProviderDispatchOutcome {
+  id: string;
+  planId: string;
+  status: "succeeded" | "quarantined" | "failed" | "cancelled";
+  providerRequestId: string | null;
+  inputTokens: number;
+  outputTokens: number;
+  cachedInputTokens: number;
+  costMicrousd: number;
+  latencyMs: number;
+  finishReason: string | null;
+  errorCategory: string | null;
+  errorCode: string | null;
+  retryable: boolean | null;
+  safeMetadata: Record<string, unknown>;
+  outcomeHash: string;
+  completedAt: string;
+}
+
+export interface CompleteProviderDispatchInput {
+  status: "succeeded" | "quarantined" | "failed" | "cancelled";
+  providerRequestId?: string | null;
+  inputTokens?: number;
+  outputTokens?: number;
+  cachedInputTokens?: number;
+  costMicrousd?: number;
+  latencyMs: number;
+  finishReason?: string | null;
+  errorCategory?: string | null;
+  errorCode?: string | null;
+  retryable?: boolean | null;
+  safeMetadata?: Record<string, unknown>;
+  providerOutcome?: CanonicalProviderDispatchOutcome;
+  event: AppendProviderDispatchEventInput;
+  outputArtifactId?: string | null;
+}
+
+export interface ProviderDispatchArtifactRef {
+  planId: string;
+  role: "plan" | "request" | "output";
+  artifactId: string;
+  contentHash: string;
+  byteSize: number;
+  mediaType: string;
+  createdAt: string;
+}
+
+/** Canonical, authorization-free request artifact. Credential handles and transport headers are intentionally excluded. */
+export const canonicalProviderRequestArtifact = (planInput: ProviderDispatchPlan): string => {
+  const plan = ProviderDispatchPlanSchema.parse(planInput);
+  return Buffer.from(providerRequestPreviewBytes(plan)).toString("utf8");
+};
+
 const parsePromptVersionState = (value: unknown): PromptVersionState => {
   if (typeof value !== "string" || !PROMPT_VERSION_STATES.includes(value as PromptVersionState)) {
     throw new PersistenceError("invalid prompt version state");
@@ -618,6 +863,59 @@ const normalizeDescription = (value: string | null | undefined): string | null =
   const normalized = value.trim();
   if (normalized.length > 2_000) throw new PersistenceError("prompt template description is too long");
   return normalized.length === 0 ? null : normalized;
+};
+
+const requireSafeMetadata = (input: Record<string, unknown> | undefined): Record<string, unknown> => {
+  const value = input ?? {};
+  const serialized = canonicalJson(value);
+  if (Buffer.byteLength(serialized, "utf8") > 16_384) throw new PersistenceError("provider metadata is too large");
+  const forbidden = new Set([
+    "authorization", "authorizationheader", "headers", "apikey", "credential", "credentials", "password",
+    "secret", "accesstoken", "refreshtoken", "cookie", "setcookie", "body", "rawbody", "rawresponse",
+    "providerresponse", "errorbody", "message", "error", "response",
+  ]);
+  const visit = (item: unknown, depth: number): void => {
+    if (depth > 8) throw new PersistenceError("provider metadata is too deeply nested");
+    if (typeof item === "string" && (/\bBearer\s+[A-Za-z0-9._~-]+/iu.test(item) || /\bsk-[A-Za-z0-9_-]{8,}/u.test(item))) {
+      throw new PersistenceError("provider metadata contains credential-like material");
+    }
+    if (Array.isArray(item)) {
+      for (const child of item) visit(child, depth + 1);
+      return;
+    }
+    if (item !== null && typeof item === "object") {
+      for (const [key, child] of Object.entries(item)) {
+        const normalized = key.toLowerCase().replaceAll(/[^a-z0-9]/gu, "");
+        if (forbidden.has(normalized)) throw new PersistenceError(`unsafe provider metadata field: ${key}`);
+        visit(child, depth + 1);
+      }
+    }
+  };
+  visit(value, 0);
+  return JSON.parse(serialized) as Record<string, unknown>;
+};
+
+const requireNonnegativeSafeInteger = (value: number | undefined, field: string): number => {
+  const actual = value ?? 0;
+  if (!Number.isSafeInteger(actual) || actual < 0) throw new PersistenceError(`${field} must be a nonnegative safe integer`);
+  return actual;
+};
+
+const normalizeSafeCode = (value: string | null | undefined, field: string): string | null => {
+  if (value === null || value === undefined) return null;
+  const normalized = value.trim();
+  if (!/^[a-z][a-z0-9_]{0,99}$/u.test(normalized)) throw new PersistenceError(`${field} must be lower_snake_case`);
+  return normalized;
+};
+
+const assertProviderPlanHasNoCredentialValues = (plan: ProviderDispatchPlan): void => {
+  const rendered = `${plan.renderedDeveloperInstructions}\n${plan.renderedUserInput}`;
+  if (/authorization\s*:\s*\S+/iu.test(rendered)
+    || /\bBearer\s+[A-Za-z0-9._~-]{8,}/iu.test(rendered)
+    || /\bsk-[A-Za-z0-9_-]{8,}/u.test(rendered)
+    || /\bapi[_ -]?key\s*[=:]\s*\S+/iu.test(rendered)) {
+    throw new PersistenceError("provider plan contains credential-like material or an authorization header");
+  }
 };
 
 export interface ArtifactWriteResult {
@@ -701,6 +999,12 @@ export class PowRepository {
     this.applyMigration(MIGRATION_ID, MIGRATION_HASH, MIGRATION_SQL, "0.1.0-m1");
     this.applyMigration(PROMPT_MIGRATION_ID, PROMPT_MIGRATION_HASH, PROMPT_SCHEMA_SQL, "0.2.0-m2");
     this.applyMigration(WORKFLOW_MIGRATION_ID, WORKFLOW_MIGRATION_HASH, WORKFLOW_SCHEMA_SQL, "0.3.0-m3");
+    this.applyMigration(
+      PROVIDER_DISPATCH_MIGRATION_ID,
+      PROVIDER_DISPATCH_MIGRATION_HASH,
+      PROVIDER_DISPATCH_SCHEMA_SQL,
+      "0.4.0-m4",
+    );
   }
 
   private applyMigration(id: string, hash: string, sql: string, appVersion: string): void {
@@ -1951,6 +2255,477 @@ export class PowRepository {
       .filter((value): value is WorkflowApprovalDecision => value !== null);
   }
 
+  private providerDispatchFromRow(row: Record<string, unknown>): ProviderDispatchRecord {
+    if (
+      typeof row.id !== "string" || typeof row.projectId !== "string" || typeof row.expiresAt !== "string"
+      || typeof row.provider !== "string" || typeof row.model !== "string" || typeof row.planJson !== "string"
+      || typeof row.planHash !== "string" || typeof row.createdAt !== "string" || row.createdBy !== "local_user"
+      || typeof row.status !== "string" || !PROVIDER_DISPATCH_STATUSES.includes(row.status as ProviderDispatchStatus)
+      || typeof row.rowVersion !== "number" || typeof row.updatedAt !== "string"
+    ) throw new PersistenceError("invalid provider dispatch plan row");
+    const plan = ProviderDispatchPlanSchema.parse(parseJson(row.planJson));
+    if (providerDispatchPlanHash(plan) !== row.planHash) throw new PersistenceError(`provider plan hash mismatch: ${row.id}`);
+    if (plan.planId !== row.id || plan.expiresAt !== row.expiresAt || plan.provider !== row.provider || plan.model !== row.model) {
+      throw new PersistenceError(`provider plan identity mismatch: ${row.id}`);
+    }
+    if (plan.prompt.templateId !== row.promptTemplateId || plan.prompt.versionId !== row.promptVersionId
+      || (plan.workflow?.versionId ?? null) !== row.workflowVersionId
+      || (plan.context?.manifestId ?? null) !== row.contextManifestId) {
+      throw new PersistenceError(`provider plan binding mismatch: ${row.id}`);
+    }
+    return {
+      id: row.id, projectId: row.projectId, expiresAt: row.expiresAt, provider: row.provider, model: row.model,
+      promptTemplateId: row.promptTemplateId as string | null, promptVersionId: row.promptVersionId as string | null,
+      contextManifestId: row.contextManifestId as string | null,
+      workflowVersionId: row.workflowVersionId as string | null, runId: row.runId as string | null,
+      plan, planHash: row.planHash, status: row.status as ProviderDispatchStatus, rowVersion: row.rowVersion,
+      createdAt: row.createdAt, createdBy: row.createdBy, updatedAt: row.updatedAt,
+    };
+  }
+
+  private assertProviderPlanBindings(
+    projectId: string,
+    plan: ProviderDispatchPlan,
+    contextManifestId: string | null,
+    workflowVersionId: string | null,
+    runId: string | null,
+  ): void {
+    const template = this.getPromptTemplate(plan.prompt.templateId);
+    const promptVersion = this.getPromptVersion(plan.prompt.versionId);
+    if (template === null || promptVersion === null) throw new NotFoundError("provider plan prompt binding was not found");
+    if (template.projectId !== projectId || promptVersion.templateId !== template.id
+      || promptVersion.contentHash !== plan.prompt.versionHash) {
+      throw new PersistenceError("provider plan prompt binding does not match the project and immutable version");
+    }
+    if ((plan.workflow?.versionId ?? null) !== workflowVersionId) {
+      throw new PersistenceError("provider plan workflow binding mismatch");
+    }
+    if (workflowVersionId !== null) {
+      const workflow = this.getWorkflowVersion(workflowVersionId);
+      const workflowTemplate = workflow === null ? null : this.getWorkflowTemplate(workflow.templateId);
+      if (workflow === null || workflowTemplate?.projectId !== projectId || workflow.specHash !== plan.workflow?.versionHash) {
+        throw new PersistenceError("provider plan workflow binding does not match the project and immutable version");
+      }
+    }
+    if ((plan.context?.manifestId ?? null) !== contextManifestId) {
+      throw new PersistenceError("provider plan context binding mismatch");
+    }
+    if (contextManifestId !== null) {
+      const manifest = this.getContextManifest(contextManifestId);
+      if (manifest === null || manifest.id !== plan.context?.manifestHash) {
+        throw new PersistenceError("provider plan context manifest hash mismatch");
+      }
+      const row = this.sqlite.prepare(
+        `SELECT cp.project_id AS projectId FROM context_manifests cm
+         JOIN context_pack_versions cpv ON cpv.id = cm.context_pack_version_id
+         JOIN context_packs cp ON cp.id = cpv.pack_id WHERE cm.id = ?`,
+      ).get(contextManifestId) as { projectId: string } | undefined;
+      if (row?.projectId !== projectId) throw new PersistenceError("provider plan context is outside project scope");
+    }
+    if (runId !== null) {
+      const run = this.getWorkflowRun(runId);
+      if (run === null || run.projectId !== projectId || run.workflowVersionId !== workflowVersionId) {
+        throw new PersistenceError("provider plan run is outside project scope or workflow version");
+      }
+    }
+  }
+
+  private putProviderDispatchArtifactUnchecked(
+    plan: Pick<ProviderDispatchRecord, "id" | "projectId">,
+    role: ProviderDispatchArtifactRef["role"],
+    artifactId: string,
+  ): ProviderDispatchArtifactRef {
+    const artifact = this.getArtifact(artifactId);
+    const project = this.getProject(plan.projectId);
+    if (artifact === null) throw new NotFoundError(`artifact not found: ${artifactId}`);
+    if (project === null) throw new NotFoundError(`project not found: ${plan.projectId}`);
+    if (artifact.workspaceId !== project.workspaceId || (artifact.projectId !== null && artifact.projectId !== plan.projectId)) {
+      throw new PersistenceError("provider dispatch artifact is outside project scope");
+    }
+    const value: ProviderDispatchArtifactRef = {
+      planId: plan.id, role, artifactId, contentHash: artifact.blobHash,
+      byteSize: artifact.byteSize, mediaType: artifact.mediaType, createdAt: nowInstant(),
+    };
+    this.sqlite.prepare(
+      `INSERT INTO provider_dispatch_artifacts
+       (plan_id, role, artifact_id, content_hash, byte_size, media_type, created_at)
+       VALUES (@planId, @role, @artifactId, @contentHash, @byteSize, @mediaType, @createdAt)`,
+    ).run(value);
+    return value;
+  }
+
+  private appendProviderDispatchEventUnchecked(
+    planId: string,
+    input: AppendProviderDispatchEventInput,
+  ): ProviderDispatchEvent {
+    if (!PROVIDER_DISPATCH_EVENT_TYPES.includes(input.eventType)) throw new PersistenceError("invalid provider dispatch event type");
+    const safeDetails = requireSafeMetadata(input.safeDetails);
+    const previous = this.sqlite.prepare(
+      `SELECT sequence, event_hash AS eventHash FROM provider_dispatch_events
+       WHERE plan_id = ? ORDER BY sequence DESC LIMIT 1`,
+    ).get(planId) as { sequence: number; eventHash: string } | undefined;
+    const core = {
+      planId, sequence: (previous?.sequence ?? 0) + 1, eventType: input.eventType, safeDetails,
+      previousEventHash: previous?.eventHash ?? null, createdAt: nowInstant(),
+    };
+    const event: ProviderDispatchEvent = { id: newId(), ...core, eventHash: contentHash(core) };
+    this.sqlite.prepare(
+      `INSERT INTO provider_dispatch_events
+       (id, plan_id, sequence, event_type, safe_details_json, previous_event_hash, event_hash, created_at)
+       VALUES (@id, @planId, @sequence, @eventType, @safeDetailsJson, @previousEventHash, @eventHash, @createdAt)`,
+    ).run({ ...event, safeDetailsJson: canonicalJson(event.safeDetails) });
+    return event;
+  }
+
+  createProviderDispatchPlan(input: CreateProviderDispatchPlanInput): ProviderDispatchRecord {
+    const project = this.getProject(input.projectId);
+    if (project === null) throw new NotFoundError(`project not found: ${input.projectId}`);
+    const plan = ProviderDispatchPlanSchema.parse(input.plan);
+    assertProviderPlanHasNoCredentialValues(plan);
+    const promptTemplateId = input.promptTemplateId ?? plan.prompt.templateId;
+    const promptVersionId = input.promptVersionId ?? plan.prompt.versionId;
+    if (promptTemplateId !== plan.prompt.templateId || promptVersionId !== plan.prompt.versionId) {
+      throw new PersistenceError("provider plan prompt binding mismatch");
+    }
+    const contextManifestId = input.contextManifestId ?? plan.context?.manifestId ?? null;
+    const workflowVersionId = input.workflowVersionId ?? plan.workflow?.versionId ?? null;
+    const runId = input.runId ?? null;
+    this.assertProviderPlanBindings(input.projectId, plan, contextManifestId, workflowVersionId, runId);
+    const timestamp = nowInstant();
+    const record: ProviderDispatchRecord = {
+      id: plan.planId, projectId: input.projectId, expiresAt: plan.expiresAt, provider: plan.provider, model: plan.model,
+      promptTemplateId, promptVersionId, contextManifestId, workflowVersionId, runId, plan,
+      planHash: providerDispatchPlanHash(plan), status: "planned", rowVersion: 0,
+      createdAt: plan.createdAt, createdBy: "local_user", updatedAt: timestamp,
+    };
+    if (input.planArtifactId) {
+      const artifact = this.getArtifact(input.planArtifactId);
+      const expectedHash = hashBytes(Buffer.from(canonicalJson(plan), "utf8"));
+      if (artifact === null || artifact.blobHash !== expectedHash) {
+        throw new ArtifactIntegrityError("provider plan artifact does not contain the canonical plan bytes");
+      }
+    }
+    if (input.requestArtifactId) {
+      const artifact = this.getArtifact(input.requestArtifactId);
+      const expectedHash = hashBytes(Buffer.from(canonicalProviderRequestArtifact(plan), "utf8"));
+      if (artifact === null || artifact.blobHash !== expectedHash) {
+        throw new ArtifactIntegrityError("provider request artifact does not contain the canonical auth-free request bytes");
+      }
+    }
+    this.sqlite.transaction(() => {
+      this.sqlite.prepare(
+        `INSERT INTO provider_dispatch_plans
+         (id, project_id, expires_at, provider, model, prompt_template_id, prompt_version_id,
+          context_manifest_id, workflow_version_id, run_id, plan_json, plan_hash, created_at, created_by)
+         VALUES (@id, @projectId, @expiresAt, @provider, @model, @promptTemplateId, @promptVersionId,
+          @contextManifestId, @workflowVersionId, @runId, @planJson, @planHash, @createdAt, @createdBy)`,
+      ).run({ ...record, planJson: canonicalJson(plan) });
+      this.sqlite.prepare(
+        `INSERT INTO provider_dispatch_heads(plan_id, status, row_version, updated_at) VALUES (?, 'planned', 0, ?)`,
+      ).run(record.id, timestamp);
+      if (input.planArtifactId) this.putProviderDispatchArtifactUnchecked(record, "plan", input.planArtifactId);
+      if (input.requestArtifactId) this.putProviderDispatchArtifactUnchecked(record, "request", input.requestArtifactId);
+      this.appendProviderDispatchEventUnchecked(record.id, {
+        eventType: "plan_created", safeDetails: { provider: record.provider, model: record.model, planHash: record.planHash },
+      });
+      this.appendAudit({
+        workspaceId: project.workspaceId, projectId: project.id, eventType: "provider_dispatch.plan_created",
+        subjectType: "provider_dispatch_plan", subjectId: record.id, subjectHash: record.planHash,
+        safeDetails: { provider: record.provider, model: record.model, expiresAt: record.expiresAt },
+      });
+    })();
+    return record;
+  }
+
+  getProviderDispatchPlan(id: string): ProviderDispatchRecord | null {
+    const row = this.sqlite.prepare(
+      `SELECT p.id, p.project_id AS projectId, p.expires_at AS expiresAt, p.provider, p.model,
+       p.prompt_template_id AS promptTemplateId, p.prompt_version_id AS promptVersionId,
+       p.context_manifest_id AS contextManifestId, p.workflow_version_id AS workflowVersionId, p.run_id AS runId,
+       p.plan_json AS planJson, p.plan_hash AS planHash, p.created_at AS createdAt, p.created_by AS createdBy,
+       h.status, h.row_version AS rowVersion, h.updated_at AS updatedAt
+       FROM provider_dispatch_plans p JOIN provider_dispatch_heads h ON h.plan_id = p.id WHERE p.id = ?`,
+    ).get(id) as Record<string, unknown> | undefined;
+    return row === undefined ? null : this.providerDispatchFromRow(row);
+  }
+
+  listProviderDispatchPlans(projectId: string): ProviderDispatchRecord[] {
+    const ids = this.sqlite.prepare(
+      "SELECT id FROM provider_dispatch_plans WHERE project_id = ? ORDER BY created_at, id",
+    ).all(projectId) as { id: string }[];
+    return ids.map(({ id }) => this.getProviderDispatchPlan(id))
+      .filter((value): value is ProviderDispatchRecord => value !== null);
+  }
+
+  recordProviderDispatchConsent(
+    planId: string,
+    expectedRowVersion: number,
+    input: RecordProviderDispatchConsentInput,
+  ): { plan: ProviderDispatchRecord; consent: ProviderDispatchConsent } {
+    const plan = this.getProviderDispatchPlan(planId);
+    if (plan === null) throw new NotFoundError(`provider dispatch plan not found: ${planId}`);
+    if (plan.rowVersion !== expectedRowVersion) throw new RevisionConflictError("provider dispatch plan revision is stale");
+    if (plan.status !== "planned") throw new PersistenceError("provider dispatch plan cannot receive another consent");
+    if (input.actor !== undefined && input.actor !== "local_user") {
+      throw new PersistenceError("only the local human user may consent to provider dispatch");
+    }
+    if (input.planHash !== plan.planHash) throw new PersistenceError("provider consent does not match the exact plan hash");
+    const consentedAt = nowInstant();
+    if (Date.parse(consentedAt) >= Date.parse(plan.expiresAt)) throw new PersistenceError("provider dispatch plan has expired");
+    const authorityRef = requireLabel(input.authorityRef, "provider consent authority reference");
+    const core = {
+      planId, planHash: plan.planHash, consentHash: plan.plan.consentHash,
+      authorityRef, actor: "local_user" as const, consentedAt,
+    };
+    const consent: ProviderDispatchConsent = { id: newId(), ...core, recordHash: contentHash(core) };
+    const project = this.getProject(plan.projectId);
+    if (project === null) throw new NotFoundError(`project not found: ${plan.projectId}`);
+    this.sqlite.transaction(() => {
+      this.sqlite.prepare(
+        `INSERT INTO provider_dispatch_consents
+         (id, plan_id, plan_hash, authority_ref, actor, consented_at, consent_hash, record_hash)
+         VALUES (@id, @planId, @planHash, @authorityRef, @actor, @consentedAt, @consentHash, @recordHash)`,
+      ).run(consent);
+      const update = this.sqlite.prepare(
+        `UPDATE provider_dispatch_heads SET status = 'consented', row_version = ?, updated_at = ?
+         WHERE plan_id = ? AND row_version = ? AND status = 'planned'`,
+      ).run(expectedRowVersion + 1, consentedAt, planId, expectedRowVersion);
+      if (update.changes !== 1) throw new RevisionConflictError("provider dispatch plan changed before consent was saved");
+      this.appendProviderDispatchEventUnchecked(planId, {
+        eventType: "consent_recorded", safeDetails: { planHash: plan.planHash, authorityRef },
+      });
+      this.appendAudit({
+        workspaceId: project.workspaceId, projectId: project.id, eventType: "provider_dispatch.consent_recorded",
+        subjectType: "provider_dispatch_consent", subjectId: consent.id, subjectHash: consent.recordHash,
+        safeDetails: { planId, authorityRef },
+      });
+    })();
+    return { plan: { ...plan, status: "consented", rowVersion: expectedRowVersion + 1, updatedAt: consentedAt }, consent };
+  }
+
+  getProviderDispatchConsent(planId: string): ProviderDispatchConsent | null {
+    const row = this.sqlite.prepare(
+      `SELECT id, plan_id AS planId, plan_hash AS planHash, authority_ref AS authorityRef, actor,
+       consented_at AS consentedAt, consent_hash AS consentHash, record_hash AS recordHash
+       FROM provider_dispatch_consents WHERE plan_id = ?`,
+    ).get(planId) as ProviderDispatchConsent | undefined;
+    if (row === undefined) return null;
+    const { id: ignoredId, recordHash, ...core } = row;
+    void ignoredId;
+    if (contentHash(core) !== recordHash) throw new PersistenceError(`provider consent hash mismatch: ${planId}`);
+    const plan = this.getProviderDispatchPlan(planId);
+    if (plan === null || plan.planHash !== row.planHash || plan.plan.consentHash !== row.consentHash) {
+      throw new PersistenceError(`provider consent plan binding mismatch: ${planId}`);
+    }
+    return row;
+  }
+
+  consumeProviderDispatchConsent(planId: string, consentHash: string): boolean {
+    const plan = this.getProviderDispatchPlan(planId);
+    const consent = this.getProviderDispatchConsent(planId);
+    if (plan === null || consent === null || plan.status !== "consented"
+      || consent.consentHash !== consentHash || Date.parse(nowInstant()) >= Date.parse(plan.expiresAt)) return false;
+    let consumed = false;
+    this.sqlite.transaction(() => {
+      const timestamp = nowInstant();
+      const update = this.sqlite.prepare(
+        `UPDATE provider_dispatch_heads SET status = 'dispatching', row_version = row_version + 1, updated_at = ?
+         WHERE plan_id = ? AND row_version = ? AND status = 'consented'`,
+      ).run(timestamp, planId, plan.rowVersion);
+      if (update.changes !== 1) return;
+      this.appendProviderDispatchEventUnchecked(planId, {
+        eventType: "dispatch_started", safeDetails: { provider: plan.provider, model: plan.model },
+      });
+      consumed = true;
+    })();
+    return consumed;
+  }
+
+  appendProviderDispatchEvent(planId: string, input: AppendProviderDispatchEventInput): ProviderDispatchEvent {
+    if (this.getProviderDispatchPlan(planId) === null) throw new NotFoundError(`provider dispatch plan not found: ${planId}`);
+    return this.appendProviderDispatchEventUnchecked(planId, input);
+  }
+
+  listProviderDispatchEvents(planId: string): ProviderDispatchEvent[] {
+    if (this.getProviderDispatchPlan(planId) === null) throw new NotFoundError(`provider dispatch plan not found: ${planId}`);
+    const rows = this.sqlite.prepare(
+      `SELECT id, plan_id AS planId, sequence, event_type AS eventType, safe_details_json AS safeDetailsJson,
+       previous_event_hash AS previousEventHash, event_hash AS eventHash, created_at AS createdAt
+       FROM provider_dispatch_events WHERE plan_id = ? ORDER BY sequence`,
+    ).all(planId) as (Omit<ProviderDispatchEvent, "safeDetails"> & { safeDetailsJson: string })[];
+    let previousEventHash: string | null = null;
+    return rows.map(({ safeDetailsJson, ...stored }, index) => {
+      const safeDetails = requireSafeMetadata(parseJson(safeDetailsJson) as Record<string, unknown>);
+      const event: ProviderDispatchEvent = { ...stored, safeDetails };
+      const { id: ignoredId, eventHash, ...core } = event;
+      void ignoredId;
+      if (event.sequence !== index + 1 || event.previousEventHash !== previousEventHash || contentHash(core) !== eventHash) {
+        throw new PersistenceError(`provider dispatch event chain is invalid at sequence ${event.sequence}`);
+      }
+      previousEventHash = event.eventHash;
+      return event;
+    });
+  }
+
+  private normalizeProviderOutcome(
+    plan: ProviderDispatchRecord,
+    input: CompleteProviderDispatchInput,
+  ): Omit<ProviderDispatchOutcome, "id" | "planId" | "outcomeHash" | "completedAt"> {
+    let providerRequestId = input.providerRequestId?.trim() || null;
+    let inputTokens = requireNonnegativeSafeInteger(input.inputTokens, "input tokens");
+    let outputTokens = requireNonnegativeSafeInteger(input.outputTokens, "output tokens");
+    const cachedInputTokens = requireNonnegativeSafeInteger(input.cachedInputTokens, "cached input tokens");
+    let costMicrousd = requireNonnegativeSafeInteger(input.costMicrousd, "provider cost");
+    let finishReason = input.finishReason?.trim() || null;
+    const safeMetadata = requireSafeMetadata(input.safeMetadata);
+    if (input.providerOutcome !== undefined) {
+      const canonical = ProviderDispatchOutcomeSchema.parse(input.providerOutcome);
+      if (input.status !== canonical.status || canonical.provider !== plan.provider || canonical.model !== plan.model
+        || canonical.consentHash !== plan.plan.consentHash) {
+        throw new PersistenceError("provider outcome does not match its dispatch plan");
+      }
+      providerRequestId = canonical.requestId;
+      inputTokens = canonical.usage.inputTokens;
+      outputTokens = canonical.usage.outputTokens;
+      costMicrousd = canonical.costMicrousd;
+      finishReason = canonical.finishReason;
+    } else if (input.status === "succeeded" || input.status === "quarantined") {
+      throw new PersistenceError("canonical provider outcome is required for a provider response");
+    }
+    if (providerRequestId !== null && !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,499}$/u.test(providerRequestId)) {
+      throw new PersistenceError("provider request id contains unsafe characters");
+    }
+    if (finishReason !== null && !/^[A-Za-z0-9][A-Za-z0-9._: -]{0,99}$/u.test(finishReason)) {
+      throw new PersistenceError("provider finish reason contains unsafe characters");
+    }
+    const errorCategory = normalizeSafeCode(input.errorCategory, "provider error category");
+    const errorCode = normalizeSafeCode(input.errorCode, "provider error code");
+    if (input.status === "failed" && errorCode === null) throw new PersistenceError("failed provider dispatch requires a safe error code");
+    if ((input.status === "succeeded" || input.status === "quarantined") && (errorCategory !== null || errorCode !== null)) {
+      throw new PersistenceError("successful provider outcomes cannot contain error metadata");
+    }
+    return {
+      status: input.status, providerRequestId, inputTokens, outputTokens, cachedInputTokens, costMicrousd,
+      latencyMs: requireNonnegativeSafeInteger(input.latencyMs, "provider latency"), finishReason,
+      errorCategory, errorCode, retryable: input.retryable ?? null, safeMetadata,
+    };
+  }
+
+  completeProviderDispatch(
+    planId: string,
+    expectedRowVersion: number,
+    input: CompleteProviderDispatchInput,
+  ): { plan: ProviderDispatchRecord; outcome: ProviderDispatchOutcome } {
+    const plan = this.getProviderDispatchPlan(planId);
+    if (plan === null) throw new NotFoundError(`provider dispatch plan not found: ${planId}`);
+    if (plan.rowVersion !== expectedRowVersion) throw new RevisionConflictError("provider dispatch plan revision is stale");
+    if (plan.status !== "dispatching" && !(input.status === "cancelled" && ["planned", "consented"].includes(plan.status))) {
+      throw new PersistenceError("provider dispatch was not available for terminal completion");
+    }
+    if (this.getProviderDispatchOutcome(planId) !== null) throw new PersistenceError("provider dispatch already has a terminal outcome");
+    if (input.status === "succeeded" && !input.outputArtifactId) {
+      throw new PersistenceError("successful provider dispatch requires an output artifact");
+    }
+    if (input.status === "quarantined" && input.outputArtifactId) {
+      throw new PersistenceError("quarantined provider output cannot be persisted as an output artifact");
+    }
+    if (input.providerOutcome?.status === "succeeded" && input.outputArtifactId) {
+      const artifact = this.getArtifact(input.outputArtifactId);
+      const expectedHash = hashBytes(Buffer.from(input.providerOutcome.text, "utf8"));
+      if (artifact === null || artifact.blobHash !== expectedHash) {
+        throw new ArtifactIntegrityError("provider output artifact does not contain the canonical output bytes");
+      }
+    }
+    const expectedEventType: Record<CompleteProviderDispatchInput["status"], ProviderDispatchEventType> = {
+      succeeded: "response_received", quarantined: "dispatch_quarantined",
+      failed: "dispatch_failed", cancelled: "dispatch_cancelled",
+    };
+    if (input.event.eventType !== expectedEventType[input.status]) {
+      throw new PersistenceError(`provider outcome requires ${expectedEventType[input.status]} event`);
+    }
+    const normalized = this.normalizeProviderOutcome(plan, input);
+    const completedAt = nowInstant();
+    const core = { planId, ...normalized, completedAt };
+    const outcome: ProviderDispatchOutcome = { id: newId(), ...core, outcomeHash: contentHash(core) };
+    const project = this.getProject(plan.projectId);
+    if (project === null) throw new NotFoundError(`project not found: ${plan.projectId}`);
+    this.sqlite.transaction(() => {
+      this.sqlite.prepare(
+        `INSERT INTO provider_dispatch_outcomes
+         (id, plan_id, status, provider_request_id, input_tokens, output_tokens, cached_input_tokens,
+          cost_microusd, latency_ms, finish_reason, error_category, error_code, retryable,
+          safe_metadata_json, outcome_hash, completed_at)
+         VALUES (@id, @planId, @status, @providerRequestId, @inputTokens, @outputTokens, @cachedInputTokens,
+          @costMicrousd, @latencyMs, @finishReason, @errorCategory, @errorCode, @retryableInteger,
+          @safeMetadataJson, @outcomeHash, @completedAt)`,
+      ).run({
+        ...outcome, retryableInteger: outcome.retryable === null ? null : Number(outcome.retryable),
+        safeMetadataJson: canonicalJson(outcome.safeMetadata),
+      });
+      if (input.outputArtifactId) this.putProviderDispatchArtifactUnchecked(plan, "output", input.outputArtifactId);
+      this.appendProviderDispatchEventUnchecked(planId, input.event);
+      const update = this.sqlite.prepare(
+        `UPDATE provider_dispatch_heads SET status = ?, row_version = ?, updated_at = ?
+         WHERE plan_id = ? AND row_version = ?`,
+      ).run(outcome.status, expectedRowVersion + 1, completedAt, planId, expectedRowVersion);
+      if (update.changes !== 1) throw new RevisionConflictError("provider dispatch changed before outcome was saved");
+      this.appendAudit({
+        workspaceId: project.workspaceId, projectId: project.id, eventType: "provider_dispatch.completed",
+        subjectType: "provider_dispatch_outcome", subjectId: outcome.id, subjectHash: outcome.outcomeHash,
+        safeDetails: {
+          planId, status: outcome.status, inputTokens: outcome.inputTokens, outputTokens: outcome.outputTokens,
+          costMicrousd: outcome.costMicrousd, latencyMs: outcome.latencyMs,
+        },
+      });
+    })();
+    return {
+      plan: { ...plan, status: outcome.status, rowVersion: expectedRowVersion + 1, updatedAt: completedAt }, outcome,
+    };
+  }
+
+  getProviderDispatchOutcome(planId: string): ProviderDispatchOutcome | null {
+    const row = this.sqlite.prepare(
+      `SELECT id, plan_id AS planId, status, provider_request_id AS providerRequestId,
+       input_tokens AS inputTokens, output_tokens AS outputTokens, cached_input_tokens AS cachedInputTokens,
+       cost_microusd AS costMicrousd, latency_ms AS latencyMs, finish_reason AS finishReason,
+       error_category AS errorCategory, error_code AS errorCode, retryable,
+       safe_metadata_json AS safeMetadataJson, outcome_hash AS outcomeHash, completed_at AS completedAt
+       FROM provider_dispatch_outcomes WHERE plan_id = ?`,
+    ).get(planId) as (Record<string, unknown> & { safeMetadataJson: string }) | undefined;
+    if (row === undefined) return null;
+    const outcome: ProviderDispatchOutcome = {
+      id: String(row.id), planId: String(row.planId), status: row.status as ProviderDispatchOutcome["status"],
+      providerRequestId: row.providerRequestId as string | null, inputTokens: Number(row.inputTokens),
+      outputTokens: Number(row.outputTokens), cachedInputTokens: Number(row.cachedInputTokens),
+      costMicrousd: Number(row.costMicrousd), latencyMs: Number(row.latencyMs),
+      finishReason: row.finishReason as string | null, errorCategory: row.errorCategory as string | null,
+      errorCode: row.errorCode as string | null, retryable: row.retryable === null ? null : Boolean(row.retryable),
+      safeMetadata: requireSafeMetadata(parseJson(row.safeMetadataJson) as Record<string, unknown>),
+      outcomeHash: String(row.outcomeHash), completedAt: String(row.completedAt),
+    };
+    const { id: ignoredId, outcomeHash, ...core } = outcome;
+    void ignoredId;
+    if (contentHash(core) !== outcomeHash) throw new PersistenceError(`provider outcome hash mismatch: ${planId}`);
+    return outcome;
+  }
+
+  listProviderDispatchArtifacts(planId: string): ProviderDispatchArtifactRef[] {
+    const rows = this.sqlite.prepare(
+      `SELECT plan_id AS planId, role, artifact_id AS artifactId, content_hash AS contentHash,
+       byte_size AS byteSize, media_type AS mediaType, created_at AS createdAt
+       FROM provider_dispatch_artifacts WHERE plan_id = ?
+       ORDER BY CASE role WHEN 'plan' THEN 0 WHEN 'request' THEN 1 ELSE 2 END, artifact_id`,
+    ).all(planId) as ProviderDispatchArtifactRef[];
+    for (const row of rows) {
+      const artifact = this.getArtifact(row.artifactId);
+      if (artifact === null || artifact.blobHash !== row.contentHash || artifact.byteSize !== row.byteSize
+        || artifact.mediaType !== row.mediaType) {
+        throw new ArtifactIntegrityError(`provider dispatch artifact integrity mismatch: ${row.artifactId}`);
+      }
+    }
+    return rows;
+  }
+
   saveContextManifest(manifestInput: ContextManifest): ContextManifest {
     const manifest = ContextManifestSchema.parse(manifestInput);
     this.db.insert(contextManifests).values({
@@ -1968,6 +2743,16 @@ export class PowRepository {
   getContextManifest(id: string): ContextManifest | null {
     const row = this.db.select().from(contextManifests).where(eq(contextManifests.id, id)).get();
     return row === undefined ? null : ContextManifestSchema.parse(parseJson(row.manifestJson));
+  }
+
+  listContextManifests(projectId: string): ContextManifest[] {
+    const ids = this.sqlite.prepare(
+      `SELECT cm.id FROM context_manifests cm
+       JOIN context_pack_versions cpv ON cpv.id = cm.context_pack_version_id
+       JOIN context_packs cp ON cp.id = cpv.pack_id
+       WHERE cp.project_id = ? ORDER BY cm.created_at, cm.id`,
+    ).all(projectId) as { id: string }[];
+    return ids.map(({ id }) => this.getContextManifest(id)).filter((value): value is ContextManifest => value !== null);
   }
 
   registerArtifact(input: Artifact): Artifact {

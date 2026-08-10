@@ -230,7 +230,14 @@ function mockStep(step: WorkflowStep, value: JsonValue): { output: JsonValue; to
       return { output: { valid: true, contract: step.inputContract.description }, tokens: 0 };
     }
     case "evaluate":
-      return { output: { passed: true, scoreBps: 10_000, evidence: value }, tokens: 0 };
+      return {
+        output: {
+          status: "not_evaluated",
+          passed: null,
+          reason: "Use Evaluation Lab with a frozen rubric and immutable output artifact.",
+        },
+        tokens: 0,
+      };
     case "human_approval":
       return { output: { approved: true, authority: "local_user" }, tokens: 0 };
     case "export_artifact": {

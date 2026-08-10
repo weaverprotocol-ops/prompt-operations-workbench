@@ -57,12 +57,18 @@ importers:
       '@pow/domain':
         specifier: workspace:*
         version: link:../domain
+      '@pow/evaluation-engine':
+        specifier: workspace:*
+        version: link:../evaluation-engine
       '@pow/export-import':
         specifier: workspace:*
         version: link:../export-import
       '@pow/prompt-engine':
         specifier: workspace:*
         version: link:../prompt-engine
+      '@pow/providers':
+        specifier: workspace:*
+        version: link:../providers
       '@pow/storage-sqlite':
         specifier: workspace:*
         version: link:../storage-sqlite
@@ -105,6 +111,28 @@ importers:
         specifier: 4.1.10
         version: 4.1.10(@types/node@24.13.3)(vite@8.2.1(@types/node@24.13.3))
 
+  packages/evaluation-engine:
+    dependencies:
+      '@pow/domain':
+        specifier: workspace:*
+        version: link:../domain
+      '@pow/prompt-engine':
+        specifier: workspace:*
+        version: link:../prompt-engine
+      zod:
+        specifier: 4.4.3
+        version: 4.4.3
+    devDependencies:
+      '@types/node':
+        specifier: 24.13.3
+        version: 24.13.3
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: 4.1.10
+        version: 4.1.10(@types/node@24.13.3)(vite@8.2.1(@types/node@24.13.3))
+
   packages/export-import:
     dependencies:
       '@pow/domain':
@@ -120,7 +148,7 @@ importers:
         specifier: 4.4.3
         version: 4.4.3
 
-  packages/storage-sqlite:
+  packages/providers:
     dependencies:
       '@pow/domain':
         specifier: workspace:*
@@ -128,6 +156,24 @@ importers:
       '@pow/prompt-engine':
         specifier: workspace:*
         version: link:../prompt-engine
+      zod:
+        specifier: 4.4.3
+        version: 4.4.3
+
+  packages/storage-sqlite:
+    dependencies:
+      '@pow/domain':
+        specifier: workspace:*
+        version: link:../domain
+      '@pow/evaluation-engine':
+        specifier: workspace:*
+        version: link:../evaluation-engine
+      '@pow/prompt-engine':
+        specifier: workspace:*
+        version: link:../prompt-engine
+      '@pow/providers':
+        specifier: workspace:*
+        version: link:../providers
       '@pow/workflow-engine':
         specifier: workspace:*
         version: link:../workflow-engine
