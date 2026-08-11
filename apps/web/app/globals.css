@@ -2158,6 +2158,122 @@ select:hover {
   }
 }
 
+.optimizer-queue {
+  margin-top: 1.5rem;
+  display: grid;
+  gap: 1.25rem;
+}
+
+.optimizer-proposal {
+  margin-top: 1rem;
+  padding: 1rem;
+  display: grid;
+  gap: 0.5rem;
+  background: #f7f8f4;
+  border: 1px solid var(--line);
+  border-radius: 0.8rem;
+}
+
+.optimizer-proposal-heading {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+
+.optimizer-decision-badge {
+  padding: 0.15rem 0.55rem;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 750;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+.optimizer-decision-accepted {
+  color: #25543a;
+  background: #e7f3e9;
+}
+
+.optimizer-decision-rejected {
+  color: var(--danger);
+  background: #fbe8e9;
+}
+
+.optimizer-diff-list {
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.6rem;
+  list-style: none;
+}
+
+.optimizer-diff-list li {
+  padding: 0.6rem 0.7rem;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 0.6rem;
+}
+
+.optimizer-diff-weakening {
+  border-color: #e2cf87;
+  background: #fff8dd;
+}
+
+.optimizer-diff-tier {
+  margin-left: 0.5rem;
+  color: var(--ink-soft);
+  font-size: 0.68rem;
+  text-transform: uppercase;
+}
+
+.optimizer-weakening-badge {
+  margin-left: 0.5rem;
+  color: #594916;
+  font-size: 0.7rem;
+  font-weight: 700;
+}
+
+.optimizer-diff-values {
+  margin-top: 0.35rem;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: var(--ink-soft);
+  font-family: ui-monospace, "SFMono-Regular", monospace;
+  font-size: 0.78rem;
+  overflow-wrap: anywhere;
+}
+
+.optimizer-experiment {
+  margin-top: 0.5rem;
+  padding: 0.8rem;
+  display: grid;
+  gap: 0.5rem;
+  background: white;
+  border: 1px solid var(--line-strong);
+  border-radius: 0.7rem;
+}
+
+.optimizer-ledger {
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.5rem;
+  list-style: none;
+}
+
+.optimizer-ledger li {
+  padding: 0.6rem 0.7rem;
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+  background: #f7f8f4;
+  border: 1px solid var(--line);
+  border-radius: 0.6rem;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

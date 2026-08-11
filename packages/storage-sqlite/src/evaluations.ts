@@ -16,11 +16,28 @@ import { ArtifactIntegrityError, FileArtifactStore, NotFoundError, PersistenceEr
 type Kind = "rubric" | "check_suite" | "dataset";
 export interface EvaluationTemplateRecord { id:string; projectId:string; name:string; description:string|null; currentVersionId:string; rowVersion:number; createdAt:string; updatedAt:string }
 export interface StoredComparisonRecord { id:string; projectId:string; name:string; report:ComparisonReport; reportHash:string; createdAt:string }
-export interface StoredEvaluationTarget extends EvaluationTarget { datasetVersionId:string; caseId:string; label:string; subject:{kind:"prompt_version"|"workflow_version";templateId:string;versionId:string;versionHash:string}; targetHash:string }
+/**
+ * "optimizer_candidate" is a third subject kind (M7): a proposal's proposedSpec never becomes a
+ * real prompt_versions row (candidate isolation is structural — see ARCHITECTURE.md), so it has no
+ * versionId/versionHash to report. Identity here is the base template plus the exact candidate
+ * content hash. registerOfflineExperimentTarget is the only path that ever constructs this kind —
+ * createEvaluationTarget's own Source union deliberately does not include it, so the general
+ * /api/v1/evaluations target-registration action can never mint one.
+ */
+export type EvaluationTargetSubject =
+  | {kind:"prompt_version";templateId:string;versionId:string;versionHash:string}
+  | {kind:"workflow_version";templateId:string;versionId:string;versionHash:string}
+  | {kind:"optimizer_candidate";templateId:string;basePromptVersionId:string;candidateSpecHash:string};
+export interface StoredEvaluationTarget extends EvaluationTarget { datasetVersionId:string; caseId:string; label:string; subject:EvaluationTargetSubject; targetHash:string }
 export interface StoredManualReview { review:ManualReview; rubricVersionId:string; scorecard:RubricScorecard; reviewHash:string }
 export interface StoredDeterministicReport { id:string;projectId:string;targetId:string;rubricVersionId:string;datasetVersionId:string;caseId:string;checkSuiteVersionId:string;report:CheckSuiteReport;reportHash:string;createdAt:string }
 type Source = {kind:"workflow";runId:string;runArtifactId?:string|null}|{kind:"provider_dispatch";planId:string};
 export interface RegisterTargetInput { projectId:string;datasetVersionId:string;caseId:string;label:string;source:Source }
+export interface RegisterOfflineExperimentTargetInput {
+  projectId:string; datasetVersionId:string; caseId:string; label:string;
+  experimentId:string; proposalDiffHash:string; basePromptVersionId:string; candidateSpecHash:string;
+  artifactId:string; tokenCount:number|null; costMicrousd:number|null;
+}
 export interface ManualInput { projectId:string;targetId:string;rubricVersionId:string;rating:number;passed:boolean;notes:string|null;evidence:string;scores:readonly ManualMetricScore[];supersedesReviewId?:string|null }
 export interface DeterministicInput { projectId:string;targetId:string;rubricVersionId:string;datasetVersionId:string;caseId:string;checkSuiteVersionId:string }
 export interface ComparisonInput { projectId:string;name:string;rubricVersionId:string;datasetVersionId:string;checkSuiteVersionId:string;pairs:readonly {caseId:string;baselineTargetId:string;candidateTargetId:string}[] }
@@ -168,20 +185,69 @@ export class SqliteEvaluationRepository {
         createdAt: nowInstant(),
       });
     }
+    return this.finalizeTarget(command.projectId, command.datasetVersionId, command.caseId, command.label, dataset, target, subject);
+  }
+
+  /**
+   * Registers an offline optimizer experiment's compiled case output as a real, reviewable
+   * EvaluationTarget with `offline_experiment` provenance (M7 — previously optimizer-service.ts
+   * built this exact EvaluationTarget shape in memory purely to call evaluateCheckSuite and then
+   * discarded it, so rubric evidence had no real target to attach to; see the M6 audit's finding
+   * R1). Deliberately not exposed through RegisterTargetInput's Source union or the general
+   * /api/v1/evaluations route — this is the only constructor for an "optimizer_candidate" subject,
+   * and only packages/application/src/optimizer-service.ts calls it.
+   */
+  registerOfflineExperimentTarget(command: RegisterOfflineExperimentTargetInput): StoredEvaluationTarget {
+    this.project(command.projectId);
+    const dataset = this.getDatasetVersion(command.datasetVersionId);
+    if (!dataset || dataset.projectId !== command.projectId || !dataset.spec.cases.some((item) => item.id === command.caseId)) {
+      throw new PersistenceError("dataset case binding is invalid");
+    }
+    const baseVersion = this.repository.getPromptVersion(command.basePromptVersionId);
+    const template = baseVersion ? this.repository.getPromptTemplate(baseVersion.templateId) : null;
+    if (!baseVersion || !template || template.projectId !== command.projectId) {
+      throw new PersistenceError("offline experiment target's base prompt version is outside this project");
+    }
+    const artifact = this.repository.getArtifact(command.artifactId);
+    if (!artifact || artifact.projectId !== command.projectId) throw new NotFoundError("offline experiment artifact not found");
+    this.artifactStore.verify(artifact.blobHash, artifact.byteSize);
+    const subject: StoredEvaluationTarget["subject"] = {
+      kind: "optimizer_candidate", templateId: template.id,
+      basePromptVersionId: command.basePromptVersionId, candidateSpecHash: command.candidateSpecHash,
+    };
+    const target = EvaluationTargetSchema.parse({
+      schemaVersion: "1.0.0", id: newId(), projectId: command.projectId,
+      status: "evaluable", notEvaluableReason: null,
+      outputArtifactId: artifact.id, outputContentHash: artifact.blobHash,
+      provenance: {
+        source: "offline_experiment", experimentId: command.experimentId, proposalDiffHash: command.proposalDiffHash,
+        basePromptVersionId: command.basePromptVersionId, candidateSpecHash: command.candidateSpecHash,
+        engine: "deterministic_offline_mock", signal: "hard",
+      },
+      metrics: { tokenCount: command.tokenCount, costMicrousd: command.costMicrousd, latencyMs: 0 },
+      createdAt: nowInstant(),
+    });
+    return this.finalizeTarget(command.projectId, command.datasetVersionId, command.caseId, command.label, dataset, target, subject);
+  }
+
+  private finalizeTarget(
+    projectId: string, datasetVersionId: string, caseId: string, label: string,
+    dataset: DatasetVersion, target: EvaluationTarget, subject: StoredEvaluationTarget["subject"],
+  ): StoredEvaluationTarget {
     const associationMatches = dataset.spec.association.kind === "prompt"
-      ? subject.kind === "prompt_version" && subject.templateId === dataset.spec.association.promptTemplateId
+      ? (subject.kind === "prompt_version" || subject.kind === "optimizer_candidate") && subject.templateId === dataset.spec.association.promptTemplateId
       : subject.kind === "workflow_version" && subject.templateId === dataset.spec.association.workflowTemplateId;
     if (!associationMatches) throw new PersistenceError("evaluation target does not match the dataset association");
     const view: StoredEvaluationTarget = {
       ...target,
-      datasetVersionId: command.datasetVersionId,
-      caseId: command.caseId,
-      label: safeName(command.label, "target label", 160),
+      datasetVersionId,
+      caseId,
+      label: safeName(label, "target label", 160),
       subject,
       targetHash: evaluationTargetHash(target),
     };
     this.repository.sqlite.prepare("INSERT INTO evaluation_targets VALUES(?,?,?,?,?,?,?,?)")
-      .run(target.id, command.projectId, command.datasetVersionId, command.caseId, view.label, canonicalJson(view), view.targetHash, target.createdAt);
+      .run(target.id, projectId, datasetVersionId, caseId, view.label, canonicalJson(view), view.targetHash, target.createdAt);
     return view;
   }
   getEvaluationTarget(id: string): StoredEvaluationTarget | null {
@@ -307,11 +373,19 @@ export class SqliteEvaluationRepository {
     if (baselineTargets.some((target) => !target) || candidateTargets.some((target) => !target)) {
       throw new PersistenceError("comparison target missing");
     }
-    const baselineSubject = baselineTargets[0]?.subject.versionId;
-    const candidateSubject = candidateTargets[0]?.subject.versionId;
+    // Comparisons are not defined for optimizer candidate targets (M7 non-goal: rubric-comparison
+    // wiring for experiments is a future milestone) — a candidate has no promoted versionId to
+    // compare by, only a content hash, which compareEvaluationSides' subjectVersionId is not shaped
+    // for. Fails closed with a clear error rather than silently comparing by a substituted value.
+    const subjectVersionId = (subject: StoredEvaluationTarget["subject"]): string => {
+      if (subject.kind === "optimizer_candidate") throw new PersistenceError("comparisons are not defined for optimizer candidate targets");
+      return subject.versionId;
+    };
+    const baselineSubject = baselineTargets[0] ? subjectVersionId(baselineTargets[0].subject) : undefined;
+    const candidateSubject = candidateTargets[0] ? subjectVersionId(candidateTargets[0].subject) : undefined;
     if (!baselineSubject || !candidateSubject
-      || baselineTargets.some((target) => target?.subject.versionId !== baselineSubject)
-      || candidateTargets.some((target) => target?.subject.versionId !== candidateSubject)) {
+      || baselineTargets.some((target) => target && subjectVersionId(target.subject) !== baselineSubject)
+      || candidateTargets.some((target) => target && subjectVersionId(target.subject) !== candidateSubject)) {
       throw new PersistenceError("comparison sides must each bind one subject version");
     }
     const report = compareEvaluationSides({

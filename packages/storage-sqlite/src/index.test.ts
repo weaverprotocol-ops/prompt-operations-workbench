@@ -29,6 +29,7 @@ import {
   ConfirmationRequiredError,
   contextItemDeletionToken,
   FileArtifactStore,
+  NotFoundError,
   PersistenceError,
   PowRepository,
   RevisionConflictError,
@@ -283,17 +284,42 @@ describe("PowRepository", () => {
       state: "draft",
     });
     const candidateContent = promptContent("Return a concise result with a source note.");
+    const candidateIntent = first.createPromotionIntent(
+      created.template.id,
+      promptSpecHash(candidateContent),
+      "optimizer_promotion",
+      "local-user-review-1",
+    );
     const candidate = first.appendPromptVersion(created.template.id, candidateContent, 0, {
       changeNote: "Require a source note",
       state: "candidate",
+      promotionIntentId: candidateIntent.id,
     });
     expect(() => first.appendPromptVersion(created.template.id, promptContent("stale"), 0, {
       changeNote: "Stale editor",
     })).toThrow(RevisionConflictError);
+    // @ts-expect-error — intentionally omitting the now-required promotionIntentId to prove the
+    // runtime trigger still rejects an unbound non-draft write, not only the type system.
+    expect(() => first.appendPromptVersion(created.template.id, candidateContent, 1, {
+      changeNote: "No intent for this promotion",
+      state: "canonical",
+    })).toThrow(/promotion intent/);
+    const canonicalIntent = first.createPromotionIntent(
+      created.template.id,
+      promptSpecHash(candidateContent),
+      "optimizer_promotion",
+      "local-user-review-2",
+    );
     const canonical = first.appendPromptVersion(created.template.id, candidateContent, 1, {
       changeNote: "Record authorized canonical selection",
       state: "canonical",
+      promotionIntentId: canonicalIntent.id,
     });
+    expect(() => first.appendPromptVersion(created.template.id, candidateContent, 2, {
+      changeNote: "Replay the already-consumed intent",
+      state: "canonical",
+      promotionIntentId: canonicalIntent.id,
+    })).toThrow(/promotion intent/);
     const archived = first.appendPromptVersion(created.template.id, candidateContent, 2, {
       changeNote: "Record authorized archival",
       state: "archived",
@@ -882,5 +908,23 @@ describe("FileArtifactStore", () => {
     const physical = join(root, "artifacts", "sha256", blob.hash.slice(0, 2), blob.hash.slice(2, 4), blob.hash);
     expect(readFileSync(physical, "utf8")).toBe("same bytes");
     repository.close();
+  });
+});
+
+describe("error class .name (API route status-mapping regression)", () => {
+  // A bare `class Foo extends Error {}` (or `extends PersistenceError {}`) leaves `.name` at
+  // whatever the nearest ancestor set, not "Foo" — every API route's error-to-HTTP-status mapping
+  // keys off `.name`, so an unset name silently misroutes a real, well-typed error to a generic 500
+  // instead of its documented status. Found live during M7 browser smoke testing. This pins every
+  // class in this file, including that each PersistenceError subclass reports its OWN name, not
+  // "PersistenceError" inherited from the parent.
+  it.each([
+    [PersistenceError, "PersistenceError"],
+    [RevisionConflictError, "RevisionConflictError"],
+    [NotFoundError, "NotFoundError"],
+    [ArtifactIntegrityError, "ArtifactIntegrityError"],
+    [ConfirmationRequiredError, "ConfirmationRequiredError"],
+  ] as const)("%s reports .name %s, not \"Error\" or a parent class's name", (ErrorClass, expectedName) => {
+    expect(new ErrorClass("message").name).toBe(expectedName);
   });
 });

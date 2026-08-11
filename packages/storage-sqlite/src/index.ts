@@ -72,11 +72,40 @@ import { and, asc, eq } from "drizzle-orm";
 import { drizzle, type BetterSQLite3Database } from "drizzle-orm/better-sqlite3";
 import { integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 
-export class PersistenceError extends Error {}
-export class RevisionConflictError extends PersistenceError {}
-export class NotFoundError extends PersistenceError {}
-export class ArtifactIntegrityError extends PersistenceError {}
-export class ConfirmationRequiredError extends PersistenceError {}
+// A bare `extends Error {}` (or `extends PersistenceError {}`) leaves `.name` at whatever the
+// nearest ancestor set — every API route's error-to-HTTP-status mapping keys off `.name`, so an
+// unset name silently misroutes to a generic 500 instead of the intended status (found live during
+// M7 smoke testing). Every custom error class here sets its own name explicitly.
+export class PersistenceError extends Error {
+  public constructor(message: string) {
+    super(message);
+    this.name = "PersistenceError";
+  }
+}
+export class RevisionConflictError extends PersistenceError {
+  public constructor(message: string) {
+    super(message);
+    this.name = "RevisionConflictError";
+  }
+}
+export class NotFoundError extends PersistenceError {
+  public constructor(message: string) {
+    super(message);
+    this.name = "NotFoundError";
+  }
+}
+export class ArtifactIntegrityError extends PersistenceError {
+  public constructor(message: string) {
+    super(message);
+    this.name = "ArtifactIntegrityError";
+  }
+}
+export class ConfirmationRequiredError extends PersistenceError {
+  public constructor(message: string) {
+    super(message);
+    this.name = "ConfirmationRequiredError";
+  }
+}
 
 export const contextItemDeletionToken = (itemId: string, rowVersion: number): string =>
   `DELETE_CONTEXT_ITEM:${itemId}:${rowVersion}`;
@@ -559,6 +588,67 @@ BEGIN SELECT RAISE(ABORT, 'provider dispatch artifacts are immutable'); END;
 const PROVIDER_DISPATCH_MIGRATION_ID = "0003_m4_provider_dispatch";
 const PROVIDER_DISPATCH_MIGRATION_HASH = hashBytes(Buffer.from(PROVIDER_DISPATCH_SCHEMA_SQL, "utf8"));
 
+const PROMOTION_GATE_SCHEMA_SQL = `
+CREATE TABLE prompt_promotion_intents (
+  id TEXT PRIMARY KEY, template_id TEXT NOT NULL REFERENCES prompt_templates(id) ON DELETE CASCADE,
+  content_hash TEXT NOT NULL, reason TEXT NOT NULL CHECK(reason IN ('optimizer_promotion', 'optimizer_rollback')),
+  authority_ref TEXT NOT NULL, consumed INTEGER NOT NULL DEFAULT 0 CHECK(consumed IN (0, 1)),
+  created_at TEXT NOT NULL, consumed_at TEXT
+);
+CREATE INDEX idx_prompt_promotion_intents_lookup ON prompt_promotion_intents(template_id, content_hash, consumed);
+CREATE TRIGGER prompt_promotion_intents_consume_only BEFORE UPDATE ON prompt_promotion_intents
+BEGIN
+  SELECT CASE
+    WHEN OLD.consumed = 1 THEN RAISE(ABORT, 'promotion intent already consumed')
+    WHEN NEW.consumed <> 1 THEN RAISE(ABORT, 'promotion intent update must consume the intent')
+    WHEN NEW.id <> OLD.id OR NEW.template_id <> OLD.template_id OR NEW.content_hash <> OLD.content_hash
+      OR NEW.reason <> OLD.reason OR NEW.authority_ref <> OLD.authority_ref OR NEW.created_at <> OLD.created_at
+      THEN RAISE(ABORT, 'promotion intent fields are immutable except consumption')
+    WHEN NEW.consumed_at IS NULL THEN RAISE(ABORT, 'consumed_at is required when consuming')
+    ELSE NULL
+  END;
+END;
+CREATE TRIGGER prompt_promotion_intents_no_delete BEFORE DELETE ON prompt_promotion_intents
+BEGIN SELECT RAISE(ABORT, 'promotion intents are immutable except consumption'); END;
+CREATE TRIGGER prompt_versions_require_promotion_intent BEFORE INSERT ON prompt_versions
+WHEN NEW.state IN ('candidate', 'canonical')
+BEGIN
+  SELECT CASE WHEN NOT EXISTS (
+    SELECT 1 FROM prompt_promotion_intents i
+    WHERE i.template_id = NEW.template_id AND i.content_hash = NEW.content_hash AND i.consumed = 0
+  ) THEN RAISE(ABORT, 'non-draft prompt version requires an unconsumed promotion intent') END;
+END;
+`;
+const PROMOTION_GATE_MIGRATION_ID = "0005_m6_promotion_gate";
+const PROMOTION_GATE_MIGRATION_HASH = hashBytes(Buffer.from(PROMOTION_GATE_SCHEMA_SQL, "utf8"));
+
+// M7 hardening: 0005's trigger required a matching unconsumed intent to EXIST, but never required
+// the inserted row to actually BIND to one — so appendPromptVersion could omit promotionIntentId
+// entirely and still pass as long as some other unconsumed intent happened to match template+hash.
+// This migration adds an explicit column the row must carry and the trigger must resolve, closing
+// that gap (M6 audit finding R6). 0005's own SQL and pinned hash are left untouched; this migration
+// only ALTERs and replaces the trigger by name.
+const PROMOTION_BINDING_SCHEMA_SQL = `
+ALTER TABLE prompt_versions ADD COLUMN promotion_intent_id TEXT REFERENCES prompt_promotion_intents(id);
+ALTER TABLE prompt_promotion_intents ADD COLUMN approval_id TEXT;
+DROP TRIGGER prompt_versions_require_promotion_intent;
+CREATE TRIGGER prompt_versions_require_promotion_intent BEFORE INSERT ON prompt_versions
+WHEN NEW.state IN ('candidate', 'canonical')
+BEGIN
+  SELECT CASE
+    WHEN NEW.promotion_intent_id IS NULL THEN RAISE(ABORT, 'non-draft prompt version requires a bound promotion intent')
+    WHEN NOT EXISTS (
+      SELECT 1 FROM prompt_promotion_intents i
+      WHERE i.id = NEW.promotion_intent_id AND i.template_id = NEW.template_id
+        AND i.content_hash = NEW.content_hash AND i.consumed = 0
+    ) THEN RAISE(ABORT, 'bound promotion intent is missing, mismatched, or already consumed')
+    ELSE NULL
+  END;
+END;
+`;
+const PROMOTION_BINDING_MIGRATION_ID = "0007_m7_promotion_binding";
+const PROMOTION_BINDING_MIGRATION_HASH = hashBytes(Buffer.from(PROMOTION_BINDING_SCHEMA_SQL, "utf8"));
+
 const parseJson = (value: string): unknown => JSON.parse(value) as unknown;
 
 export const PROMPT_VERSION_STATES = ["draft", "candidate", "canonical", "archived"] as const;
@@ -587,19 +677,41 @@ export interface PromptVersion {
   contentHash: string;
   createdAt: string;
   createdBy: "local_user" | "system";
+  /** The intent this row's non-draft state is bound to by the DB trigger; null for draft/archived rows. */
+  promotionIntentId: string | null;
 }
 
-export interface CreatePromptTemplateOptions {
+// M7: promotionIntentId is required at the type level whenever state is 'candidate' or 'canonical' —
+// the DB trigger enforces this at runtime (see PROMOTION_BINDING_SCHEMA_SQL); this discriminated
+// union makes the same requirement visible to callers before they ever reach SQL. A caller that
+// deliberately wants to prove the runtime trigger still rejects an unbound write (see
+// promotion-gate.test.ts) must bypass this type with an explicit `@ts-expect-error`.
+type DraftOrArchivedPromptOptions = { state?: "draft" | "archived"; promotionIntentId?: undefined };
+type NonDraftPromptOptions = { state: "candidate" | "canonical"; promotionIntentId: string };
+
+export type CreatePromptTemplateOptions = (DraftOrArchivedPromptOptions | NonDraftPromptOptions) & {
   name: string;
   description?: string | null;
-  state?: PromptVersionState;
   changeNote?: string;
-}
+};
 
-export interface AppendPromptVersionOptions {
+export type AppendPromptVersionOptions = (DraftOrArchivedPromptOptions | NonDraftPromptOptions) & {
   /** An already-authorized lifecycle fact; persistence deliberately does not decide promotion eligibility. */
-  state?: PromptVersionState;
   changeNote: string;
+};
+
+export const PROMPT_PROMOTION_INTENT_REASONS = ["optimizer_promotion", "optimizer_rollback"] as const;
+export type PromptPromotionIntentReason = (typeof PROMPT_PROMOTION_INTENT_REASONS)[number];
+
+export interface PromptPromotionIntent {
+  id: string;
+  templateId: string;
+  contentHash: string;
+  reason: PromptPromotionIntentReason;
+  authorityRef: string;
+  consumed: boolean;
+  createdAt: string;
+  consumedAt: string | null;
 }
 
 export interface WorkflowTemplate {
@@ -1004,6 +1116,18 @@ export class PowRepository {
       PROVIDER_DISPATCH_MIGRATION_HASH,
       PROVIDER_DISPATCH_SCHEMA_SQL,
       "0.4.0-m4",
+    );
+    this.applyMigration(
+      PROMOTION_GATE_MIGRATION_ID,
+      PROMOTION_GATE_MIGRATION_HASH,
+      PROMOTION_GATE_SCHEMA_SQL,
+      "0.6.0-m6",
+    );
+    this.applyMigration(
+      PROMOTION_BINDING_MIGRATION_ID,
+      PROMOTION_BINDING_MIGRATION_HASH,
+      PROMOTION_BINDING_SCHEMA_SQL,
+      "0.7.0-m7",
     );
   }
 
@@ -1554,6 +1678,7 @@ export class PowRepository {
       || typeof row.contentHash !== "string"
       || typeof row.createdAt !== "string"
       || (row.createdBy !== "local_user" && row.createdBy !== "system")
+      || (row.promotionIntentId !== null && typeof row.promotionIntentId !== "string")
     ) {
       throw new PersistenceError("invalid prompt version row");
     }
@@ -1573,6 +1698,7 @@ export class PowRepository {
       contentHash: row.contentHash,
       createdAt: row.createdAt,
       createdBy: row.createdBy,
+      promotionIntentId: row.promotionIntentId as string | null,
     };
   }
 
@@ -1580,10 +1706,62 @@ export class PowRepository {
     this.sqlite.prepare(
       `INSERT INTO prompt_versions
        (id, template_id, revision, schema_version, parent_version_id, change_note, state,
-        content_json, content_hash, created_at, created_by)
+        content_json, content_hash, created_at, created_by, promotion_intent_id)
        VALUES (@id, @templateId, @revision, @schemaVersion, @parentVersionId, @changeNote, @state,
-        @contentJson, @contentHash, @createdAt, @createdBy)`,
+        @contentJson, @contentHash, @createdAt, @createdBy, @promotionIntentId)`,
     ).run({ ...version, contentJson: canonicalJson(version.content) });
+  }
+
+  private promotionIntentFromRow(row: Record<string, unknown>): PromptPromotionIntent {
+    if (
+      typeof row.id !== "string" || typeof row.templateId !== "string" || typeof row.contentHash !== "string"
+      || typeof row.reason !== "string" || !PROMPT_PROMOTION_INTENT_REASONS.includes(row.reason as PromptPromotionIntentReason)
+      || typeof row.authorityRef !== "string" || typeof row.consumed !== "number"
+      || typeof row.createdAt !== "string" || (row.consumedAt !== null && typeof row.consumedAt !== "string")
+    ) throw new PersistenceError("invalid promotion intent row");
+    return {
+      id: row.id, templateId: row.templateId, contentHash: row.contentHash,
+      reason: row.reason as PromptPromotionIntentReason, authorityRef: row.authorityRef,
+      consumed: row.consumed === 1, createdAt: row.createdAt, consumedAt: row.consumedAt as string | null,
+    };
+  }
+
+  /** Optimizer promotion/rollback consent, one-shot and re-checked against the exact prompt content at consumption. */
+  createPromotionIntent(
+    templateId: string,
+    contentHash: string,
+    reason: PromptPromotionIntentReason,
+    authorityRef: string,
+  ): PromptPromotionIntent {
+    if (this.getPromptTemplate(templateId) === null) throw new NotFoundError(`prompt template not found: ${templateId}`);
+    const intent: PromptPromotionIntent = {
+      id: newId(), templateId, contentHash, reason,
+      authorityRef: requireLabel(authorityRef, "promotion intent authority reference"),
+      consumed: false, createdAt: nowInstant(), consumedAt: null,
+    };
+    this.sqlite.prepare(
+      `INSERT INTO prompt_promotion_intents (id, template_id, content_hash, reason, authority_ref, consumed, created_at, consumed_at)
+       VALUES (@id, @templateId, @contentHash, @reason, @authorityRef, 0, @createdAt, NULL)`,
+    ).run(intent);
+    return intent;
+  }
+
+  getPromotionIntent(id: string): PromptPromotionIntent | null {
+    const row = this.sqlite.prepare(
+      `SELECT id, template_id AS templateId, content_hash AS contentHash, reason, authority_ref AS authorityRef,
+       consumed, created_at AS createdAt, consumed_at AS consumedAt FROM prompt_promotion_intents WHERE id = ?`,
+    ).get(id) as Record<string, unknown> | undefined;
+    return row === undefined ? null : this.promotionIntentFromRow(row);
+  }
+
+  /** Consumes the intent inside the caller's transaction; must run AFTER the gated version insert so the trigger still sees it unconsumed. */
+  private consumePromotionIntent(intentId: string, templateId: string, contentHash: string): void {
+    const consumedAt = nowInstant();
+    const result = this.sqlite.prepare(
+      `UPDATE prompt_promotion_intents SET consumed = 1, consumed_at = ?
+       WHERE id = ? AND template_id = ? AND content_hash = ? AND consumed = 0`,
+    ).run(consumedAt, intentId, templateId, contentHash);
+    if (result.changes !== 1) throw new PersistenceError("promotion intent could not be consumed for this exact prompt content");
   }
 
   createPromptTemplate(
@@ -1619,6 +1797,7 @@ export class PowRepository {
       contentHash: promptSpecHash(content),
       createdAt: timestamp,
       createdBy: "local_user",
+      promotionIntentId: options.promotionIntentId ?? null,
     };
     this.sqlite.transaction(() => {
       this.sqlite.prepare(
@@ -1627,6 +1806,9 @@ export class PowRepository {
          VALUES (@id, @projectId, @name, @description, @currentVersionId, @rowVersion, @createdAt, @updatedAt)`,
       ).run(template);
       this.insertPromptVersion(version);
+      if (options.promotionIntentId !== undefined) {
+        this.consumePromotionIntent(options.promotionIntentId, templateId, version.contentHash);
+      }
       this.appendAudit({
         workspaceId: project.workspaceId,
         projectId: project.id,
@@ -1662,7 +1844,8 @@ export class PowRepository {
     const row = this.sqlite.prepare(
       `SELECT id, template_id AS templateId, revision, schema_version AS schemaVersion,
        parent_version_id AS parentVersionId, change_note AS changeNote, state,
-       content_json AS contentJson, content_hash AS contentHash, created_at AS createdAt, created_by AS createdBy
+       content_json AS contentJson, content_hash AS contentHash, created_at AS createdAt, created_by AS createdBy,
+       promotion_intent_id AS promotionIntentId
        FROM prompt_versions WHERE id = ?`,
     ).get(id) as Record<string, unknown> | undefined;
     return row === undefined ? null : this.promptVersionFromRow(row);
@@ -1672,7 +1855,8 @@ export class PowRepository {
     const rows = this.sqlite.prepare(
       `SELECT id, template_id AS templateId, revision, schema_version AS schemaVersion,
        parent_version_id AS parentVersionId, change_note AS changeNote, state,
-       content_json AS contentJson, content_hash AS contentHash, created_at AS createdAt, created_by AS createdBy
+       content_json AS contentJson, content_hash AS contentHash, created_at AS createdAt, created_by AS createdBy,
+       promotion_intent_id AS promotionIntentId
        FROM prompt_versions WHERE template_id = ? ORDER BY revision, id`,
     ).all(templateId) as Record<string, unknown>[];
     return rows.map((row) => this.promptVersionFromRow(row));
@@ -1705,6 +1889,7 @@ export class PowRepository {
       contentHash: promptSpecHash(content),
       createdAt: timestamp,
       createdBy: "local_user",
+      promotionIntentId: options.promotionIntentId ?? null,
     };
     this.sqlite.transaction(() => {
       const result = this.sqlite.prepare(
@@ -1713,6 +1898,9 @@ export class PowRepository {
       ).run(version.id, expectedRowVersion + 1, timestamp, templateId, expectedRowVersion);
       if (result.changes !== 1) throw new RevisionConflictError("prompt template changed before version was saved");
       this.insertPromptVersion(version);
+      if (options.promotionIntentId !== undefined) {
+        this.consumePromotionIntent(options.promotionIntentId, templateId, version.contentHash);
+      }
       this.appendAudit({
         workspaceId: project.workspaceId,
         projectId: project.id,

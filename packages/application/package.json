@@ -1,6 +1,6 @@
 {
   "name": "@pow/application",
-  "version": "0.5.0-m5",
+  "version": "0.7.0-m7",
   "private": true,
   "type": "module",
   "exports": "./src/index.ts",
@@ -13,6 +13,7 @@
     "@pow/domain": "workspace:*",
     "@pow/evaluation-engine": "workspace:*",
     "@pow/export-import": "workspace:*",
+    "@pow/optimizer-engine": "workspace:*",
     "@pow/prompt-engine": "workspace:*",
     "@pow/providers": "workspace:*",
     "@pow/storage-sqlite": "workspace:*",

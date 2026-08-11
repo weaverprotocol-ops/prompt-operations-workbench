@@ -1,6 +1,6 @@
 # Prompt Operations Workbench
 
-Prompt Operations Workbench (POW) is a local-first control plane for turning an unclear goal into an explicit, reusable AI workflow. Through Milestone 5 it provides the offline foundation, Prompt Studio, sequential workflows, durable runs, consent-bound provider dispatch, and an evidence-based Evaluation Lab.
+Prompt Operations Workbench (POW) is a local-first control plane for turning an unclear goal into an explicit, reusable AI workflow. Through Milestone 7 it provides the offline foundation, Prompt Studio, sequential workflows, durable runs, consent-bound provider dispatch, an evidence-based Evaluation Lab, and governed, proposal-only prompt optimization.
 
 POW is not a chat wrapper. Provider egress is disabled by default and requires a server-only credential handle, an allowlisted model and price profile, a complete exact-send review, and fresh one-shot user consent. POW does not perform external tool actions.
 
@@ -30,10 +30,20 @@ Previewing a dispatch is local: it persists an immutable plan but sends nothing.
 
 OpenAI dispatches request `store: false`. This is a request setting, not a promise that the provider retains no operational data. Review each provider's current data terms before sending sensitive material.
 
-## Milestone 5 boundaries
+## Milestone 7 boundaries
 
 Available:
 
+- generate up to three deterministic, rule-based prompt-improvement proposals per run, each with an exact diff, rationale, hypothesis, targeted metrics, downside, model/config change, and estimated worst-case cost;
+- enforce protected-field and unsafe-monotone-change rejection at proposal sealing, independently re-verified by storage (seal hash and reclassified diff) before any proposal is persisted, not only at generation time;
+- run offline experiments across a dataset's validation and held-out splits using the deterministic mock, scoring the compiled instruction text (never the mock output) against a real check suite, with each compiled validation case registered as a genuine, human-reviewable Evaluation Lab target;
+- compute a deterministic, fail-closed eligibility report — always derived from the stored aggregate, never accepted as a caller-supplied value — that can never reach eligible on structural signal alone, and requires a real human rubric review bound to one of the experiment's own targets;
+- record accept/reject decisions for every proposal, keeping rejected candidates traceable rather than discarded;
+- prepare a promotion as a persisted, hash-identified, single-use, expiring draft, then confirm it against live state re-derived independently — a state change between the two produces a genuine, distinct staleness error;
+- request human-approved promotion that fails closed without a visible diff, required experiment results, no unacknowledged safety regression, an explicit rollback target, and an authority reference;
+- roll back to any prior promoted version by exact content-hash match, with any weakening relative to the current head disclosed and requiring the same explicit acknowledgment promotion requires;
+- enforce the promotion gate as a SQLite trigger bound to the exact intent that authorized it — no non-draft prompt version can be written without its own consumed, content-hash-bound promotion intent, regardless of which code path attempts it;
+- review candidates, diffs, experiment evidence, and the promotion ledger in the Candidate Review Queue;
 - create and list local projects;
 - preserve append-only project brief revisions;
 - create, list, revise, and explicitly delete local context items;
@@ -72,7 +82,9 @@ Available:
 
 Postponed:
 
-- proposal-only optimization, automated experiments, promotion, and rollback records;
+- live-provider-backed experiments (experiments use only the deterministic offline mock; real dispatch would need a batch consent/budget design beyond M4's per-request consent);
+- LLM-generated proposals (the generator is deterministic and rule-based, not model-backed) and automatic discovery of proposal evidence (evidence is operator-supplied; auto-discovery would reuse the same offline-experiment pipeline against the base prompt);
+- rubric-based *comparison* (`compareEvaluationSides`) inside experiments — a human rubric review is now real, artifact-bound evidence gating eligibility (M7), but the comparison report itself is not yet wired into the experiment flow;
 - additional model providers, streaming, tool calls, and automatic retry;
 - cloud sync, accounts, teams, telemetry, and external-action tools.
 

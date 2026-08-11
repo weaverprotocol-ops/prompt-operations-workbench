@@ -320,9 +320,20 @@ const ProviderDispatchProvenanceSchema = z.object({
   model: z.string().trim().min(1).max(200),
   settingsHash: ContentHashSchema,
 }).strict();
+const OfflineExperimentProvenanceSchema = z.object({
+  source: z.literal("offline_experiment"),
+  experimentId: IdSchema,
+  /** Proposals are content-addressed by their diff, not a storage-assigned id. */
+  proposalDiffHash: ContentHashSchema,
+  basePromptVersionId: IdSchema,
+  candidateSpecHash: ContentHashSchema,
+  engine: z.literal("deterministic_offline_mock"),
+  signal: z.enum(["hard", "structural_only"]),
+}).strict();
 export const EvaluationTargetProvenanceSchema = z.discriminatedUnion("source", [
   WorkflowRunProvenanceSchema,
   ProviderDispatchProvenanceSchema,
+  OfflineExperimentProvenanceSchema,
 ]);
 export type EvaluationTargetProvenance = z.infer<typeof EvaluationTargetProvenanceSchema>;
 

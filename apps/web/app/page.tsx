@@ -2,6 +2,7 @@
 
 import { type FormEvent, useEffect, useMemo, useState } from "react";
 
+import { CandidateReviewQueue } from "./components/candidate-review-queue";
 import { EvaluationLab } from "./components/evaluation-lab";
 
 type Sensitivity = "public" | "internal" | "confidential" | "restricted";
@@ -1053,6 +1054,18 @@ export default function CommandCenter() {
           workflowOptions={workflows.map((workflow) => ({ templateId: workflow.id, versionId: "", label: `${workflow.name} · revision ${workflow.revisionNumber}` }))}
           currentRun={currentRun ? { id: currentRun.id, artifacts: currentRun.artifacts.map((artifact) => ({ id: artifact.id, name: artifact.name })) } : null}
           currentProviderPlanId={dispatchOutcome?.planId ?? dispatchPlan?.planId ?? null}
+        />
+      </section>
+      <section className="evaluation-section" aria-labelledby="optimizer-heading">
+        <div className="studio-heading">
+          <div><div className="eyebrow">Milestone 6</div><h2 id="optimizer-heading">Candidate Review Queue</h2><p>Proposal-only optimization. Up to three proposals per prompt, each with an exact diff, rationale, hypothesis, targeted metrics, downside, model/config change, and estimated cost.</p></div>
+          <div className="offline-badge"><span aria-hidden="true">✓</span><strong>Propose only</strong><small>No automatic promotion, ever</small></div>
+        </div>
+        <CandidateReviewQueue
+          selectedProjectId={selectedProjectId}
+          csrfToken={csrfToken}
+          promptTemplateOptions={prompts.map((prompt) => ({ id: prompt.id, label: `${prompt.name} · revision ${prompt.revisionNumber}` }))}
+          providerProfiles={providerProfiles.map((profile) => ({ id: profile.id, label: profile.label, configured: profile.configured }))}
         />
       </section>
     </main>

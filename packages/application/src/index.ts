@@ -25,6 +25,7 @@ import {
   type WorkflowVersion,
 } from "@pow/storage-sqlite";
 import { SqliteEvaluationRepository } from "@pow/storage-sqlite/evaluations";
+import { SqliteOptimizerRepository } from "@pow/storage-sqlite/optimizer";
 import {
   createFetchTransport,
   createProviderRegistry,
@@ -49,9 +50,12 @@ import {
 } from "@pow/workflow-engine";
 
 import { createEvaluationService } from "./evaluation-service";
+import { createOptimizerService } from "./optimizer-service";
 
 export * from "./evaluation-service";
 export * from "./evaluations";
+export * from "./optimizer-service";
+export * from "./optimizer";
 
 type Sensitivity = "public" | "internal" | "confidential" | "restricted";
 
@@ -448,6 +452,24 @@ export function createApplication(options?: ApplicationOptions) {
     artifactStore,
     workspaceId: workspace.id,
     evaluationRepository,
+  });
+  const optimizerRepository = new SqliteOptimizerRepository(repository, evaluationRepository);
+  const optimizerService = createOptimizerService({
+    repository,
+    artifactStore,
+    workspaceId: workspace.id,
+    evaluationRepository,
+    optimizerRepository,
+    resolvePricingProfile: (profileId: string): ModelProfile => {
+      const configuration = configuredProviders();
+      if (configuration.invalid || configuration.registry === null) {
+        throw new ProviderConfigurationError("Provider profiles are missing or invalid; the optimizer cannot price a proposal.");
+      }
+      const profile = configuration.profiles.find((candidate) => providerProfileId(candidate) === profileId);
+      if (!profile) throw new ProviderConfigurationError("That provider model is not allowlisted.");
+      return profile;
+    },
+    resolveProjectSensitivity: (projectId: string) => summary(projectId).sensitivity,
   });
 
   function ownedProject(projectId: string) {
@@ -849,6 +871,7 @@ export function createApplication(options?: ApplicationOptions) {
 
   return {
     evaluations: evaluationService,
+    optimizer: optimizerService,
     projects: {
       async list(): Promise<ProjectSummary[]> {
         return repository.listProjects(workspace.id).map((project) => summary(project.id)).reverse();

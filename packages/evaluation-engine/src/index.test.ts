@@ -87,6 +87,16 @@ const workflowProvenance = () => ({
   promptVersionId: newId(),
 });
 
+const offlineExperimentProvenance = () => ({
+  source: "offline_experiment" as const,
+  experimentId: newId(),
+  proposalDiffHash: hash("proposal-diff"),
+  basePromptVersionId: newId(),
+  candidateSpecHash: hash("candidate-spec"),
+  engine: "deterministic_offline_mock" as const,
+  signal: "hard" as const,
+});
+
 const target = (overrides: Partial<EvaluationTarget> = {}): EvaluationTarget => EvaluationTargetSchema.parse({
   schemaVersion: "1.0.0",
   id: newId(),
@@ -263,6 +273,23 @@ describe("datasets and evaluation targets", () => {
     expect(() => EvaluationTargetSchema.parse({
       ...evaluable, status: "not_evaluable", notEvaluableReason: "withheld",
     })).toThrow(/cannot expose/);
+  });
+
+  it("accepts the additive offline_experiment provenance variant without disturbing existing ones", () => {
+    const workflowTarget = target();
+    const workflowHashBefore = evaluationTargetHash(workflowTarget);
+    expect(EvaluationTargetSchema.parse(workflowTarget)).toEqual(workflowTarget);
+    expect(evaluationTargetHash(workflowTarget)).toBe(workflowHashBefore);
+
+    const offlineTarget = target({ provenance: offlineExperimentProvenance() });
+    expect(EvaluationTargetSchema.parse(offlineTarget)).toEqual(offlineTarget);
+    expect(offlineTarget.provenance.source).toBe("offline_experiment");
+    expect(evaluationTargetHash(offlineTarget)).not.toBe(workflowHashBefore);
+
+    expect(() => EvaluationTargetSchema.parse({
+      ...offlineTarget,
+      provenance: { ...offlineTarget.provenance, extra: "not allowed" },
+    })).toThrow();
   });
 });
 

@@ -137,7 +137,8 @@ describe("SQLite evaluation repository", () => {
     const baseline = f.evaluations.createEvaluationTarget({ projectId:f.projectId,datasetVersionId:datasetRecord.version.id,caseId:"case_one",label:"Baseline",source:{kind:"workflow",runId:baselineRun.run.id,runArtifactId:baselineRun.runArtifact.id} });
     const candidate = f.evaluations.createEvaluationTarget({ projectId:f.projectId,datasetVersionId:datasetRecord.version.id,caseId:"case_one",label:"Candidate",source:{kind:"workflow",runId:candidateRun.run.id,runArtifactId:candidateRun.runArtifact.id} });
     expect(baseline.outputContentHash).toBe(hashBytes(Buffer.from("approved baseline result", "utf8")));
-    expect(candidate.subject.versionId).toBe(candidateVersion.id);
+    expect(candidate.subject.kind).toBe("workflow_version");
+    expect(candidate.subject.kind === "workflow_version" && candidate.subject.versionId).toBe(candidateVersion.id);
     const addReview = (targetId:string,scoreBps:number) => f.evaluations.appendManualReview({
       projectId:f.projectId,targetId,rubricVersionId:rubricRecord.version.id,rating:4,passed:true,notes:null,
       evidence:"The exact output was reviewed.",scores:[{metricId:"quality",scoreBps,evidence:"The bound output meets the metric."}],

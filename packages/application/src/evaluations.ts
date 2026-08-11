@@ -82,12 +82,16 @@ export interface DatasetDetailView {
   readonly history: readonly DatasetVersion[];
 }
 
-export interface EvaluationSubjectView {
-  readonly kind: "prompt_version" | "workflow_version";
-  readonly templateId: string;
-  readonly versionId: string;
-  readonly versionHash: string;
-}
+/**
+ * "optimizer_candidate" (M7) mirrors storage's EvaluationTargetSubject: a proposal's proposedSpec
+ * never becomes a real prompt_versions row, so it has no versionId/versionHash to show — only the
+ * base template plus the exact candidate content hash it was compiled from. This lets the Evaluation
+ * Lab render optimizer experiment targets (registerOfflineExperimentTarget) without a cast.
+ */
+export type EvaluationSubjectView =
+  | { readonly kind: "prompt_version"; readonly templateId: string; readonly versionId: string; readonly versionHash: string }
+  | { readonly kind: "workflow_version"; readonly templateId: string; readonly versionId: string; readonly versionHash: string }
+  | { readonly kind: "optimizer_candidate"; readonly templateId: string; readonly basePromptVersionId: string; readonly candidateSpecHash: string };
 
 export interface EvaluationTargetView {
   readonly id: string;
