@@ -1,6 +1,6 @@
 # Prompt Operations Workbench
 
-Prompt Operations Workbench (POW) is a local-first control plane for turning an unclear goal into an explicit, reusable AI workflow. Through Milestone 7 it provides the offline foundation, Prompt Studio, sequential workflows, durable runs, consent-bound provider dispatch, an evidence-based Evaluation Lab, and governed, proposal-only prompt optimization.
+Prompt Operations Workbench (POW) is a local-first control plane for turning an unclear goal into an explicit, reusable AI workflow. Through Milestone 8 it provides the offline foundation, guided intake, Prompt Studio, ten runnable starter playbooks, sequential workflows, durable runs, consent-bound provider dispatch, an evidence-based Evaluation Lab, governed proposal-only prompt optimization, and the RFP Evidence Engine conformance pack.
 
 POW is not a chat wrapper. Provider egress is disabled by default and requires a server-only credential handle, an allowlisted model and price profile, a complete exact-send review, and fresh one-shot user consent. POW does not perform external tool actions.
 
@@ -87,5 +87,33 @@ Postponed:
 - rubric-based *comparison* (`compareEvaluationSides`) inside experiments — a human rubric review is now real, artifact-bound evidence gating eligibility (M7), but the comparison report itself is not yet wired into the experiment flow;
 - additional model providers, streaming, tool calls, and automatic retry;
 - cloud sync, accounts, teams, telemetry, and external-action tools.
+
+## Milestone 8 boundaries
+
+Added:
+
+- guided intake: state a goal in plain language and get a local draft brief with no provider configured, plus 2–4 material questions;
+- an editable Question Tree (edit, defer, reject, add, reorder) whose answers fold into the persisted brief;
+- ten editable, versioned starter playbooks, each shipping its own complete seed PromptSpecs so a materialized playbook runs without any prompt authoring;
+- the RFP Evidence Engine conformance domain pack under the stable ID `rfp-evidence-engine@1.0.0` — 7 state namespaces, 13 ordered stages with fail-closed gates, 5 evidence statuses, and an explicit human release requiring a named actor and five-point certification;
+- onboarding, basic/expert help, and privacy/data-deletion/AI-limits documentation;
+- an accessibility, responsive, empty/error/loading and performance pass;
+- a critical-path and adversarial end-to-end suite.
+
+Known limitations:
+
+- the Question Tree itself is session-scoped and does not survive a reload; the user's answers do, because they are folded into the persisted brief. Durable question storage needs a new migration and is deferred;
+- Milestone 8's forward-planning half is documentation only, by design. See [docs/planning/](docs/planning/) — nothing there is implemented.
+
+## Documentation
+
+- [Getting started](docs/onboarding.md) — first-run walkthrough, offline, no provider keys needed.
+- [Help topics](docs/help/README.md) — index and glossary.
+- [Basic help](docs/help/basic.md) — every control explained plainly.
+- [Expert help](docs/help/expert.md) — schemas, hashes, diffs, immutability invariants, promotion gates.
+- [Privacy](docs/privacy.md) — what POW stores, where, what leaves the machine, and what protection is *not* claimed.
+- [Data and deletion](docs/data-and-deletion.md) — lifecycle, append-only semantics, what deletion does and does not remove.
+- [AI limits](docs/ai-limits.md) — what models can and cannot do, and where human judgment is structurally required.
+- [Forward planning](docs/planning/) — Milestone 8 design studies for work that is deliberately not built.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) and [SECURITY.md](SECURITY.md).

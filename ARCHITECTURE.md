@@ -1,4 +1,4 @@
-# Milestone 7 Architecture
+# Milestone 8 Architecture
 
 ```text
 Local browser
@@ -31,6 +31,10 @@ Dependency direction is inward. Domain schemas know nothing about Next.js, SQLit
 - `@pow/providers`: provider/model allowlists, immutable exact-send plans, pricing, consent validation, narrow HTTP adapters, safe response normalization, output validation, and quarantine policy.
 - `@pow/evaluation-engine`: strict rubric, check-suite, dataset, target, scorecard, comparison, regression, and human-selection contracts with deterministic integer math.
 - `@pow/optimizer-engine`: schema-driven protected-path classification, proposal sealing, the deterministic rule-based proposal generator, offline experiment case execution, eligibility computation, and the pure promotion/rollback gate functions. No storage or network dependency; depends inward on `@pow/domain`, `@pow/prompt-engine`, and `@pow/providers` only.
+- `@pow/intake-engine`: the QuestionNode contract, question state transitions (answer / defer / reject / add / reorder), and deterministic derivation of a draft brief from a plain-language goal. Pure and offline — no provider, no storage, no network, no React.
+- `@pow/playbooks`: ten immutable, hash-bound starter workflow seeds, each shipping its own complete seed PromptSpecs, plus `materializePlaybook` which yields a fresh, independently editable workflow *and* its prompts with newly generated IDs wired through.
+- `@pow/domain-packs`: optional reference/conformance domain packs. Currently the RFP Evidence Engine under the stable ID `rfp-evidence-engine@1.0.0`. Conformance-only — it must never become a dependency of the core engines, and RFP concepts must not leak into general POW contracts.
+- `@pow/e2e`: the critical-path and adversarial end-to-end suite. Test-only; nothing depends on it.
 - `@pow/export-import`: deterministic human-readable and portable JSON bundles.
 - `@pow/application`: use cases and operating-system data-directory composition.
 - `@pow/web`: accessible Command Center and local API.
@@ -76,6 +80,14 @@ Offline experiments reuse the M5 check-suite evaluator rather than parallel scor
 Promotion is the one path that may produce a non-draft `prompt_versions` row, and it is a two-phase, single-use, expiring artifact rather than a single call. Preparing a promotion (`SqliteOptimizerRepository.preparePromotion`) persists a hash-identified draft capturing the exact base prompt version, its template row-version, the approved proposal's diff hash, the experiment report hash, and any weakening paths, all read at that moment. Confirming (`recordPromotion`) re-derives every one of those facts from live state and compares them against the *stored* draft — never against a value rebuilt in the same call — so a state change between prepare and confirm produces a genuine, reachable staleness error instead of being structurally impossible to trigger. `packages/application/src/optimizer-service.ts` is the only application-layer caller of `SqliteOptimizerRepository.recordPromotion`/`recordRollback`, which atomically pair an application-authorized `appendPromptVersion` call with the optimizer's own immutable ledger row and the approval's one-time consumption inside one SQLite transaction — so a promotion can never succeed in one table and silently vanish from the others. Independently of that discipline, the database itself refuses the write: a `BEFORE INSERT` trigger on `prompt_versions` requires the row's own bound, unconsumed, content-hash-matched `prompt_promotion_intents` reference for any `candidate` or `canonical` state — not merely that some unconsumed intent exists anywhere — registered eagerly in every `PowRepository`'s migration set rather than lazily by an optimizer-specific repository, so the gate holds even in a process that never constructs the optimizer's own tables.
 
 The `optimizer_promotion_records` ledger (append-only, `UNIQUE(template_id, sequence)`) is the authoritative source for "what is canonical now" — `prompt_versions.state = 'canonical'` marks every version that was *ever* promoted, not only the current one, since rows are immutable and cannot be flipped back to `archived`. Rollback bypasses protected-path *blocking* by design (a prior promoted version may legitimately differ from the current head in protected fields, including the template's own first, M2-authored canonical version) but never disclosure: reinstating a target is compared against the live current head, and a weakening delta relative to that head requires the same acknowledgment promotion requires. A rollback's ledger entry always carries a real approval-hash summarizing what was disclosed and acknowledged, and its content is asserted byte-identical (by recomputed content hash against the exact bytes about to be written) to the target's recorded content, so it can only reproduce an exact previously-approved state, never synthesize one.
+
+## Intake boundary
+
+Guided intake is deliberately provider-free. `deriveDraftBrief` is a pure function of the goal text: the same goal always yields the same brief, and no model is consulted, so the first useful step in the product works with nothing configured. Material questions are selected deterministically from the derived brief rather than generated.
+
+The durable artifact of intake is the brief, not the question tree. Confirming a brief appends an immutable revision to `project_brief_revisions` through the application boundary, protected by the existing append-only trigger, and answers to the material questions are folded into that payload's fields. The question tree itself is session-scoped in Milestone 8; it is a surface for improving the brief, not a stored aggregate. Durable question storage would require its own migration and is deliberately deferred rather than half-built.
+
+Writes to a brief carry the caller's own `expectedRowVersion`, which is compared against stored state rather than re-read from it — a stale write is rejected with a genuine conflict error instead of silently overwriting a newer brief.
 
 ## Content identity
 

@@ -66,6 +66,12 @@ export interface ProjectSummary {
   readonly sensitivity: Sensitivity;
   readonly createdAt: string;
   readonly updatedAt: string;
+  /**
+   * The project's current optimistic-concurrency token. Callers that intend to
+   * write must echo this back as `expectedRowVersion`; a stale value is rejected
+   * with a RevisionConflictError rather than silently overwriting a newer brief.
+   */
+  readonly rowVersion: number;
 }
 
 export interface CreateProjectCommand {
@@ -232,6 +238,20 @@ export interface PromptDetail {
     readonly toRevision: number;
     readonly changes: readonly { readonly path: string; readonly before: string | null; readonly after: string | null }[];
   }[];
+}
+
+export class ProjectNotFoundError extends Error {
+  public constructor(message: string) {
+    super(message);
+    this.name = "ProjectNotFoundError";
+  }
+}
+
+export class ProjectConcurrencyError extends Error {
+  public constructor(message: string) {
+    super(message);
+    this.name = "ProjectConcurrencyError";
+  }
 }
 
 export class PromptNotFoundError extends Error {
@@ -549,6 +569,7 @@ export function createApplication(options?: ApplicationOptions) {
       sensitivity: brief.payload.sensitivity,
       createdAt: project.createdAt,
       updatedAt: project.updatedAt,
+      rowVersion: project.rowVersion,
     };
   }
 
@@ -897,6 +918,32 @@ export function createApplication(options?: ApplicationOptions) {
         });
         const created = repository.createProject(workspace.id, payload);
         return summary(created.project.id);
+      },
+      async appendBrief(command: {
+        projectId: string;
+        expectedRowVersion: number;
+        brief: Record<string, unknown>;
+        changeNote: string;
+      }): Promise<ProjectSummary> {
+        ownedProject(command.projectId);
+        try {
+          const validated = ProjectBriefPayloadSchema.parse(command.brief);
+          // Pass the CALLER's expected row version, never the one just read from
+          // live storage. Re-reading it here would make the comparison always
+          // succeed, turning optimistic concurrency into decoration and leaving
+          // the RevisionConflictError branch below unreachable.
+          repository.appendBriefRevision(
+            command.projectId,
+            validated,
+            command.expectedRowVersion,
+            command.changeNote
+          );
+        } catch (error) {
+          if (error instanceof RevisionConflictError) throw new ProjectConcurrencyError(error.message);
+          if (error instanceof NotFoundError) throw new ProjectNotFoundError(error.message);
+          throw error;
+        }
+        return summary(command.projectId);
       },
     },
     prompts: {

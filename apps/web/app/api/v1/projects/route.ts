@@ -15,21 +15,45 @@ export const runtime = "nodejs";
 
 const SENSITIVITIES = new Set(["public", "internal", "confidential", "restricted"]);
 
+function projectError(code: string, message: string, correlationId: string, status: number): NextResponse {
+  return NextResponse.json(
+    { error: { code, message, correlationId } },
+    { status, headers: { "Cache-Control": "no-store" } },
+  );
+}
+
 function safeFailure(error: unknown): NextResponse {
   const correlationId = randomUUID();
-  console.error("POW project request failed", {
+  const errorName = error instanceof Error ? error.name : "UnknownError";
+  console.error("POW project request failed", { correlationId, errorType: errorName });
+
+  // Without this mapping every failure — including a caller's own invalid payload
+  // or a stale write — surfaced as a 500, so a client could not tell a rejected
+  // request from a server fault. This mirrors the optimizer route's mapping.
+  if (["ProjectNotFoundError", "NotFoundError"].includes(errorName)) {
+    return projectError("PROJECT_NOT_FOUND", "That project was not found.", correlationId, 404);
+  }
+  if (["ProjectConcurrencyError", "RevisionConflictError"].includes(errorName)) {
+    return projectError(
+      "PROJECT_CONFLICT",
+      "This project changed since you loaded it. Refresh and re-apply your edit.",
+      correlationId,
+      409,
+    );
+  }
+  if (["ZodError", "PersistenceError"].includes(errorName)) {
+    return projectError(
+      "PROJECT_REJECTED",
+      "That brief failed its completeness checks and was not saved.",
+      correlationId,
+      409,
+    );
+  }
+  return projectError(
+    "PROJECT_REQUEST_FAILED",
+    "POW could not save that project. Your form was preserved; retry is safe.",
     correlationId,
-    errorType: error instanceof Error ? error.name : "UnknownError",
-  });
-  return NextResponse.json(
-    {
-      error: {
-        code: "PROJECT_REQUEST_FAILED",
-        message: "POW could not save that project. Your form was preserved; retry is safe.",
-        correlationId,
-      },
-    },
-    { status: 500, headers: { "Cache-Control": "no-store" } },
+    500,
   );
 }
 
@@ -85,8 +109,47 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       return invalidProject();
     }
     const input = value as Record<string, unknown>;
+    const action = typeof input.action === "string" ? input.action : "create";
+
+    // Handle appendBrief action
+    if (action === "appendBrief") {
+      const projectId = typeof input.projectId === "string" ? input.projectId : "";
+      const expectedRowVersion = typeof input.expectedRowVersion === "number" ? input.expectedRowVersion : -1;
+      const changeNote = typeof input.changeNote === "string" ? input.changeNote.trim() : "Updated brief";
+      const brief = input.brief && typeof input.brief === "object" && !Array.isArray(input.brief) ? (input.brief as Record<string, unknown>) : null;
+
+      if (!projectId || expectedRowVersion < 0 || !brief) {
+        return NextResponse.json(
+          {
+            error: {
+              code: "INVALID_BRIEF_REQUEST",
+              message: "Provide projectId, expectedRowVersion, and brief payload.",
+            },
+          },
+          { status: 400, headers: { "Cache-Control": "no-store" } },
+        );
+      }
+
+      try {
+        const pow = application();
+        const project = await pow.projects.appendBrief({
+          projectId,
+          expectedRowVersion,
+          brief,
+          changeNote,
+        });
+        return NextResponse.json(
+          { project },
+          { status: 200, headers: { "Cache-Control": "no-store" } },
+        );
+      } catch (error) {
+        return safeFailure(error);
+      }
+    }
+
+    // Handle create action (default)
     const unknownFields = Object.keys(input).filter(
-      (key) => key !== "goal" && key !== "title" && key !== "sensitivity",
+      (key) => key !== "action" && key !== "goal" && key !== "title" && key !== "sensitivity",
     );
     const goal = typeof input.goal === "string" ? input.goal.trim() : "";
     const title = typeof input.title === "string" ? input.title.trim() : undefined;

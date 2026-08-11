@@ -628,7 +628,8 @@ select:hover {
 }
 
 .secondary-button {
-  min-height: 2.65rem;
+  /* 2.75rem = 44px, the WCAG 2.2 AA (2.5.8) minimum target size. */
+  min-height: 2.75rem;
   padding: 0 0.9rem;
   color: var(--forest-dark);
   background: var(--surface-strong);
@@ -1249,7 +1250,9 @@ select:hover {
 
 .approve-button,
 .reject-button {
-  min-height: 2.65rem;
+  /* 2.75rem = 44px (WCAG 2.2 AA 2.5.8). These are governance controls —
+     an accidental approve or reject is expensive, so do not shrink them. */
+  min-height: 2.75rem;
   padding: 0 0.9rem;
   border-radius: 0.68rem;
   font-weight: 800;
@@ -2059,6 +2062,450 @@ select:hover {
   font-size: 0.72rem;
 }
 
+/* Guided Intake Section */
+
+.guided-intake-section {
+  margin-top: 3rem;
+  scroll-margin-top: 1rem;
+}
+
+.intake-heading {
+  margin-bottom: 1.5rem;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 2rem;
+}
+
+.intake-heading > div:first-child {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.intake-heading h2 {
+  margin: 0.3rem 0 0;
+  font-size: clamp(2rem, 4vw, 3rem);
+}
+
+.intake-heading p {
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: clamp(0.95rem, 1.5vw, 1.05rem);
+  line-height: 1.55;
+}
+
+.guided-intake-form {
+  display: grid;
+  gap: 1.5rem;
+}
+
+.intake-goal-section {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.draft-brief-display {
+  padding: 1.5rem;
+  display: grid;
+  gap: 1.25rem;
+  background: rgba(255, 254, 249, 0.7);
+  border: 1px solid var(--line);
+  border-radius: 1rem;
+}
+
+.draft-brief-display h3 {
+  margin: 0;
+  font-size: 1.25rem;
+}
+
+.brief-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 1rem;
+}
+
+.brief-item {
+  display: grid;
+  gap: 0.4rem;
+}
+
+.brief-item label {
+  color: var(--ink-soft);
+  font-size: 0.78rem;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.brief-value {
+  color: var(--ink);
+  font-size: 0.95rem;
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.brief-value select {
+  font-size: 0.95rem;
+}
+
+.confidence-note {
+  padding: 0.75rem 1rem;
+  background: #f0f7f2;
+  border-left: 3px solid var(--forest);
+  border-radius: 0.4rem;
+}
+
+.confidence-note small {
+  color: var(--ink-soft);
+  font-size: 0.82rem;
+  line-height: 1.5;
+}
+
+.material-questions-section {
+  display: grid;
+  gap: 1rem;
+}
+
+.material-questions-section h3 {
+  margin: 0;
+  font-size: 1.15rem;
+  color: var(--ink);
+}
+
+.material-questions-list {
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.85rem;
+  list-style: none;
+}
+
+.material-question-item {
+  padding: 1rem;
+  display: grid;
+  gap: 0.75rem;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 0.85rem;
+}
+
+.question-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.question-header > div {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  flex: 1;
+  min-width: 0;
+}
+
+.question-number {
+  flex: 0 0 auto;
+  color: var(--forest);
+  font-weight: 800;
+  font-size: 0.95rem;
+}
+
+.question-text {
+  flex: 1;
+  min-width: 0;
+  color: var(--ink);
+  font-size: 0.95rem;
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.question-priority {
+  flex: 0 0 auto;
+  padding: 0.3rem 0.6rem;
+  color: #645025;
+  background: #fff5dc;
+  border: 1px solid #e6ca87;
+  border-radius: 0.4rem;
+  font-size: 0.72rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.question-reason {
+  color: var(--ink-soft);
+  font-size: 0.82rem;
+  line-height: 1.55;
+  margin: 0;
+}
+
+.question-answer-input {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.answer-display,
+.answer-deferred,
+.answer-irrelevant {
+  padding: 0.75rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  background: #f8faf7;
+  border-radius: 0.7rem;
+  font-size: 0.9rem;
+}
+
+.answer-display .answer-value {
+  flex: 1;
+  color: var(--ink);
+  word-break: break-word;
+}
+
+.answer-deferred strong,
+.answer-irrelevant strong {
+  color: var(--forest);
+}
+
+.answer-irrelevant small {
+  display: block;
+  color: var(--ink-soft);
+  font-size: 0.75rem;
+  margin-top: 0.25rem;
+}
+
+.answer-input-group {
+  display: grid;
+  gap: 0.6rem;
+}
+
+.answer-input-group input {
+  width: 100%;
+}
+
+.answer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.intake-actions {
+  margin-top: 1.5rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.intake-note {
+  color: var(--ink-soft);
+  font-size: 0.8rem;
+}
+
+.button-group {
+  display: flex;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+/* Question Tree Section */
+
+.question-tree-section {
+  margin-top: 3rem;
+  scroll-margin-top: 1rem;
+}
+
+.tree-heading {
+  margin-bottom: 1.5rem;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1.5rem;
+}
+
+.tree-heading > div {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.tree-heading h3 {
+  margin: 0;
+  font-size: clamp(1.5rem, 3vw, 2rem);
+}
+
+.tree-heading p {
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: 0.9rem;
+  line-height: 1.55;
+}
+
+.question-list-group {
+  display: grid;
+  gap: 0.85rem;
+  margin-bottom: 2rem;
+}
+
+.list-group-title {
+  margin: 0;
+  padding-bottom: 0.75rem;
+  border-bottom: 1px solid var(--line);
+  color: var(--forest-dark);
+  font-size: 0.88rem;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.question-list {
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.75rem;
+  list-style: none;
+}
+
+.question-row {
+  padding: 0;
+  display: grid;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 0.85rem;
+  transition: box-shadow 0.2s, border-color 0.2s;
+}
+
+.question-row:focus-within {
+  border-color: var(--forest);
+  box-shadow: 0 0 0 3px rgba(23, 79, 63, 0.12);
+}
+
+.question-row[aria-expanded="true"] {
+  border-color: var(--forest);
+}
+
+.question-row.question-deferred {
+  opacity: 0.78;
+  background: #fafbf9;
+}
+
+.question-row.question-irrelevant {
+  opacity: 0.72;
+  background: #f8f8f6;
+}
+
+.question-content {
+  padding: 1rem;
+  display: grid;
+  gap: 0.75rem;
+}
+
+.question-edit-form {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.edit-actions {
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.question-display {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.question-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.badge {
+  padding: 0.35rem 0.65rem;
+  display: inline-flex;
+  align-items: center;
+  background: #f0f2ed;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  font-size: 0.72rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  color: var(--ink-soft);
+  white-space: nowrap;
+}
+
+.badge-type {
+  color: var(--forest-dark);
+  background: var(--mint);
+  border-color: rgba(23, 79, 63, 0.25);
+}
+
+.badge-priority {
+  background: #fff5dc;
+  border-color: #e6ca87;
+  color: #645025;
+}
+
+.badge-disposition {
+  background: #e3e9ef;
+  border-color: #b8c3bc;
+  color: #405369;
+}
+
+.badge-confidence {
+  background: #e7f3e9;
+  border-color: #b7d4c1;
+  color: #1e6243;
+}
+
+.question-text {
+  display: grid;
+  gap: 0.3rem;
+}
+
+.question-text strong {
+  color: var(--ink);
+  font-size: 0.95rem;
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.question-text small {
+  color: var(--ink-soft);
+  font-size: 0.82rem;
+  line-height: 1.55;
+}
+
+.answer-summary {
+  padding: 0.7rem;
+  background: #f8faf7;
+  border-radius: 0.6rem;
+  font-size: 0.82rem;
+}
+
+.answer-summary small {
+  color: var(--ink-soft);
+}
+
+.answer-summary strong {
+  color: var(--forest-dark);
+}
+
+.question-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  align-items: center;
+}
+
+.question-actions .text-button {
+  min-height: auto;
+  padding: 0.3rem 0;
+}
+
 @keyframes spin {
   to { transform: rotate(360deg); }
 }
@@ -2071,8 +2518,28 @@ select:hover {
   .option-grid,
   .project-grid,
   .output-grid,
-  .preview-variables {
+  .preview-variables,
+  .brief-grid {
     grid-template-columns: 1fr;
+  }
+
+  .intake-heading,
+  .tree-heading {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .intake-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .button-group {
+    justify-content: stretch;
+  }
+
+  .button-group .primary-button {
+    width: 100%;
   }
 
   .studio-heading,

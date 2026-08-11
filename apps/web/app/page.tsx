@@ -4,6 +4,9 @@ import { type FormEvent, useEffect, useMemo, useState } from "react";
 
 import { CandidateReviewQueue } from "./components/candidate-review-queue";
 import { EvaluationLab } from "./components/evaluation-lab";
+import { GuidedIntake, type ConfirmedBriefPayload } from "./components/guided-intake";
+import { QuestionTree } from "./components/question-tree";
+import type { QuestionNode } from "@pow/intake-engine";
 
 type Sensitivity = "public" | "internal" | "confidential" | "restricted";
 type Provider = "openai" | "claude" | "gemini";
@@ -16,6 +19,8 @@ interface ProjectSummary {
   sensitivity: Sensitivity;
   createdAt: string;
   updatedAt: string;
+  /** Optimistic-concurrency token; echo back as `expectedRowVersion` when writing. */
+  rowVersion: number;
 }
 
 interface PromptVariable {
@@ -330,6 +335,9 @@ export default function CommandCenter() {
   const [dispatchBudgetMicrousd, setDispatchBudgetMicrousd] = useState(100_000);
   const [dispatchMaxOutputTokens, setDispatchMaxOutputTokens] = useState(2_048);
   const [dispatchPlan, setDispatchPlan] = useState<ProviderDispatchPlanView | null>(null);
+
+  const [projectQuestions, setProjectQuestions] = useState<QuestionNode[]>([]);
+  const [intakeCompleted, setIntakeCompleted] = useState(false);
   const [dispatchOutcome, setDispatchOutcome] = useState<ProviderDispatchOutcomeView | null>(null);
   const [dispatchConsent, setDispatchConsent] = useState(false);
   const [dispatchBusy, setDispatchBusy] = useState(false);
@@ -850,6 +858,52 @@ export default function CommandCenter() {
     }
   }
 
+  async function handleBriefConfirmed(briefPayload: ConfirmedBriefPayload): Promise<void> {
+    if (!selectedProject || !csrfToken) {
+      setMessage("Cannot save brief: missing project or session.");
+      setMessageIsError(true);
+      return;
+    }
+
+    try {
+      const response = await fetch("/api/v1/projects", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json", "X-POW-CSRF": csrfToken },
+        body: JSON.stringify({
+          action: "appendBrief",
+          projectId: selectedProject.id,
+          expectedRowVersion: selectedProject.rowVersion,
+          brief: briefPayload,
+          changeNote: "Guided intake completed",
+        }),
+      });
+
+      const payload = (await response.json()) as { project?: ProjectSummary } & { error?: { message?: string } };
+
+      if (!response.ok || !payload.project) {
+        const error = payload.error?.message || "The brief could not be saved.";
+        throw new Error(error);
+      }
+
+      // Update the selected project with new row version
+      setProjects((current) =>
+        current.map((p) => (p.id === selectedProject.id ? payload.project! : p))
+      );
+
+      setIntakeCompleted(true);
+      setMessage("Brief saved. You can now refine it in Prompt Studio.");
+      setMessageIsError(false);
+    } catch (error) {
+      setMessage(
+        error instanceof Error
+          ? error.message
+          : "The brief could not be saved. Please try again."
+      );
+      setMessageIsError(true);
+    }
+  }
+
   return (
     <main id="main-content" className="command-center">
       <section className="hero" aria-labelledby="welcome-heading">
@@ -904,6 +958,22 @@ export default function CommandCenter() {
           </ul>
         ) : null}
       </section>
+
+      {selectedProject && !intakeCompleted && (
+        <GuidedIntake
+          selectedProjectId={selectedProject.id}
+          csrfToken={csrfToken}
+          onBriefConfirmed={handleBriefConfirmed}
+        />
+      )}
+
+      {selectedProject && intakeCompleted && projectQuestions.length > 0 && (
+        <QuestionTree
+          projectId={selectedProject.id}
+          questions={projectQuestions}
+          onQuestionsChange={setProjectQuestions}
+        />
+      )}
 
       <section className="studio-section" aria-labelledby="studio-heading">
         <div className="studio-heading">

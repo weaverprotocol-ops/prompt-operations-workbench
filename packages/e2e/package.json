@@ -1,0 +1,31 @@
+{
+  "name": "@pow/e2e",
+  "version": "0.8.0-m8",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run src"
+  },
+  "dependencies": {
+    "@pow/application": "workspace:*",
+    "@pow/context-engine": "workspace:*",
+    "@pow/domain": "workspace:*",
+    "@pow/domain-packs": "workspace:*",
+    "@pow/evaluation-engine": "workspace:*",
+    "@pow/export-import": "workspace:*",
+    "@pow/intake-engine": "workspace:*",
+    "@pow/optimizer-engine": "workspace:*",
+    "@pow/playbooks": "workspace:*",
+    "@pow/prompt-engine": "workspace:*",
+    "@pow/providers": "workspace:*",
+    "@pow/storage-sqlite": "workspace:*",
+    "@pow/workflow-engine": "workspace:*",
+    "zod": "4.4.3"
+  },
+  "devDependencies": {
+    "@types/node": "24.13.3",
+    "typescript": "5.9.3",
+    "vitest": "4.1.10"
+  }
+}
