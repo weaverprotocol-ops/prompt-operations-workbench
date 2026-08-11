@@ -10,7 +10,7 @@ Version: `0.7.0-m7`
 
 Baseline commit: `ec57a7f` (`feat(pow): Milestone 4 (real provider adapters) + Milestone 5 (evaluation lab)`)
 
-Repository state: the M6 **and** M7 changes are both present in the working tree and are not committed, matching the state M6 handed off in.
+Repository state: committed. M6 and M7 landed together on `master` as `3bf9de8` (`feat(pow): Milestone 6 (proposal-only optimization) + Milestone 7 (governed promotion authority)`), 37 files, +6199/-44. They were developed sequentially without an intervening commit and M7 modifies M6's own files throughout, so separating them would have produced a non-building intermediate commit; the combined commit follows the precedent set by the M4+M5 baseline. This supersedes the "not committed" note in `M6_HANDOFF.md`, which was accurate when that document was written. The repository has no configured remote, so nothing was pushed.
 
 ## Delivered
 
@@ -79,7 +79,7 @@ Run against a real local project (`M7 smoke test project`) and prompt template `
 
 - No live provider credentials, network model calls, or automatic promotion occurred at any point. The configured pricing profile is used only to price proposals; the provider itself remained "not configured" and dispatch stayed disabled.
 
-## Changed files (M7, on top of the uncommitted M6 tree)
+## Changed files (M7, on top of the M6 tree — both landed in `3bf9de8`)
 
 Modified:
 - `packages/optimizer-engine/src/index.ts`, `src/index.test.ts` — two-phase approval draft/hash types, rollback weakening disclosure, added-module classification, `.name` on six error classes.
@@ -89,6 +89,7 @@ Modified:
 - `apps/web/app/api/v1/optimizer/route.ts` — `prepare_promotion` action, `request_promotion` reduced to approval id + hash, nullable rollback target.
 - `apps/web/app/components/candidate-review-queue.tsx` — prepared-approval display, rollback-target selector, per-record rollback acknowledgment.
 - `SECURITY.md` — M7 control statements; the first-promotion bootstrap exception added this session.
+- `.gitignore` — added `*.sqlite3*` patterns (the existing `*.sqlite`/`*.db` patterns did not match `pow.sqlite3`).
 - `README.md`, `ARCHITECTURE.md` — Milestone 7 sections.
 - `package.json` and the `application` / `storage-sqlite` / `optimizer-engine` package manifests — version bump to `0.7.0-m7`.
 
@@ -105,7 +106,7 @@ New:
 - The M6 postponed items remain postponed and untouched: offline-mock-only experiments, deterministic (non-LLM) proposal generation, operator-supplied failure evidence, and no rubric-comparison wiring inside experiments.
 - Promotion approvals expire after 30 minutes. This surfaced naturally in this session — approvals prepared by the prior session were still unconsumed, and two remain in the smoke database as expired-unused rows, which is the intended behavior.
 - As with M4/M5/M6, local project data still relies on OS account/disk protection; no application-level encryption is claimed.
-- `M7_HANDOFF.md` and the M6+M7 working tree remain uncommitted, matching every prior milestone's handoff state.
+- Unlike every prior milestone, M6 and M7 are committed rather than left in the working tree (`3bf9de8`). `.gitignore` was extended in that commit to cover `*.sqlite3*`, which the existing `*.sqlite`/`*.db` patterns did not match even though the application's database file is literally named `pow.sqlite3`. No database, artifact, `node_modules`, build output, or environment file is tracked; only `.env.example` is.
 
 ## Next milestone
 
