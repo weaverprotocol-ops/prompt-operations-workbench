@@ -84,6 +84,7 @@ describe("prompt promotion gate", () => {
       promptSpecHash(promptContent("what was actually reviewed")),
       "optimizer_promotion",
       "local-user-review",
+      null,
     );
     expect(() => repository.appendPromptVersion(created.template.id, wrongContent, 0, {
       changeNote: "Attempt to reuse an intent for different content",
@@ -100,6 +101,7 @@ describe("prompt promotion gate", () => {
       promptSpecHash(promptContent()),
       "optimizer_promotion",
       "local-user-review",
+      null,
     )).toThrow(NotFoundError);
     repository.close();
   });
@@ -107,7 +109,7 @@ describe("prompt promotion gate", () => {
   it("consumes an intent exactly once; a second use fails even against fresh matching content", () => {
     const { repository, created } = setup();
     const content = promptContent("candidate for promotion");
-    const intent = repository.createPromotionIntent(created.template.id, promptSpecHash(content), "optimizer_promotion", "local-user-review");
+    const intent = repository.createPromotionIntent(created.template.id, promptSpecHash(content), "optimizer_promotion", "local-user-review", null);
     repository.appendPromptVersion(created.template.id, content, 0, {
       changeNote: "First promotion",
       state: "candidate",
@@ -125,7 +127,7 @@ describe("prompt promotion gate", () => {
   it("keeps promotion intents append-only except for the single legal consumption transition", () => {
     const { repository, created } = setup();
     const content = promptContent("append-only coverage");
-    const intent = repository.createPromotionIntent(created.template.id, promptSpecHash(content), "optimizer_rollback", "local-user-review");
+    const intent = repository.createPromotionIntent(created.template.id, promptSpecHash(content), "optimizer_rollback", "local-user-review", null);
 
     expect(() => repository.sqlite.prepare(
       "UPDATE prompt_promotion_intents SET authority_ref = 'tampered' WHERE id = ?",

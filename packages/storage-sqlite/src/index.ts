@@ -649,6 +649,33 @@ END;
 const PROMOTION_BINDING_MIGRATION_ID = "0007_m7_promotion_binding";
 const PROMOTION_BINDING_MIGRATION_HASH = hashBytes(Buffer.from(PROMOTION_BINDING_SCHEMA_SQL, "utf8"));
 
+// 0007 added prompt_promotion_intents.approval_id but nothing ever wrote it, so the audit chain
+// approval -> intent -> prompt version had a hole exactly where M7's governance story claims it
+// does not. createPromotionIntent now requires the caller to state an approval id (or an explicit
+// null for rollback, which is single-phase and has no stored approval). This migration closes the
+// matching integrity gap: 0007's consume-only trigger enumerates the immutable columns by name, so
+// approval_id — added by that same migration — was silently mutable on the one UPDATE the trigger
+// permits. An audit field that can be rewritten after the fact is not evidence of anything.
+// 0007's SQL and pinned hash are left untouched; this only replaces the trigger by name.
+const PROMOTION_APPROVAL_TRACE_SCHEMA_SQL = `
+DROP TRIGGER prompt_promotion_intents_consume_only;
+CREATE TRIGGER prompt_promotion_intents_consume_only BEFORE UPDATE ON prompt_promotion_intents
+BEGIN
+  SELECT CASE
+    WHEN OLD.consumed = 1 THEN RAISE(ABORT, 'promotion intent already consumed')
+    WHEN NEW.consumed <> 1 THEN RAISE(ABORT, 'promotion intent update must consume the intent')
+    WHEN NEW.id <> OLD.id OR NEW.template_id <> OLD.template_id OR NEW.content_hash <> OLD.content_hash
+      OR NEW.reason <> OLD.reason OR NEW.authority_ref <> OLD.authority_ref OR NEW.created_at <> OLD.created_at
+      OR NEW.approval_id IS NOT OLD.approval_id
+      THEN RAISE(ABORT, 'promotion intent fields are immutable except consumption')
+    WHEN NEW.consumed_at IS NULL THEN RAISE(ABORT, 'consumed_at is required when consuming')
+    ELSE NULL
+  END;
+END;
+`;
+const PROMOTION_APPROVAL_TRACE_MIGRATION_ID = "0008_m8_promotion_approval_trace";
+const PROMOTION_APPROVAL_TRACE_MIGRATION_HASH = hashBytes(Buffer.from(PROMOTION_APPROVAL_TRACE_SCHEMA_SQL, "utf8"));
+
 const parseJson = (value: string): unknown => JSON.parse(value) as unknown;
 
 export const PROMPT_VERSION_STATES = ["draft", "candidate", "canonical", "archived"] as const;
@@ -709,6 +736,15 @@ export interface PromptPromotionIntent {
   contentHash: string;
   reason: PromptPromotionIntentReason;
   authorityRef: string;
+  /**
+   * The two-phase promotion approval that authorized this intent, closing the audit chain
+   * approval -> intent -> prompt version. Null is legitimate for `optimizer_rollback`, which
+   * is single-phase and has no stored approval row, and for intents created outside the
+   * optimizer (test and bootstrap paths). It is NOT optional at the call site: every caller
+   * must state which case it is, because a silently omitted approval is exactly the gap this
+   * field exists to close.
+   */
+  approvalId: string | null;
   consumed: boolean;
   createdAt: string;
   consumedAt: string | null;
@@ -1128,6 +1164,12 @@ export class PowRepository {
       PROMOTION_BINDING_MIGRATION_HASH,
       PROMOTION_BINDING_SCHEMA_SQL,
       "0.7.0-m7",
+    );
+    this.applyMigration(
+      PROMOTION_APPROVAL_TRACE_MIGRATION_ID,
+      PROMOTION_APPROVAL_TRACE_MIGRATION_HASH,
+      PROMOTION_APPROVAL_TRACE_SCHEMA_SQL,
+      "0.8.0-m8",
     );
   }
 
@@ -1718,10 +1760,12 @@ export class PowRepository {
       || typeof row.reason !== "string" || !PROMPT_PROMOTION_INTENT_REASONS.includes(row.reason as PromptPromotionIntentReason)
       || typeof row.authorityRef !== "string" || typeof row.consumed !== "number"
       || typeof row.createdAt !== "string" || (row.consumedAt !== null && typeof row.consumedAt !== "string")
+      || (row.approvalId !== null && typeof row.approvalId !== "string")
     ) throw new PersistenceError("invalid promotion intent row");
     return {
       id: row.id, templateId: row.templateId, contentHash: row.contentHash,
       reason: row.reason as PromptPromotionIntentReason, authorityRef: row.authorityRef,
+      approvalId: row.approvalId as string | null,
       consumed: row.consumed === 1, createdAt: row.createdAt, consumedAt: row.consumedAt as string | null,
     };
   }
@@ -1732,16 +1776,18 @@ export class PowRepository {
     contentHash: string,
     reason: PromptPromotionIntentReason,
     authorityRef: string,
+    approvalId: string | null,
   ): PromptPromotionIntent {
     if (this.getPromptTemplate(templateId) === null) throw new NotFoundError(`prompt template not found: ${templateId}`);
     const intent: PromptPromotionIntent = {
       id: newId(), templateId, contentHash, reason,
       authorityRef: requireLabel(authorityRef, "promotion intent authority reference"),
+      approvalId,
       consumed: false, createdAt: nowInstant(), consumedAt: null,
     };
     this.sqlite.prepare(
-      `INSERT INTO prompt_promotion_intents (id, template_id, content_hash, reason, authority_ref, consumed, created_at, consumed_at)
-       VALUES (@id, @templateId, @contentHash, @reason, @authorityRef, 0, @createdAt, NULL)`,
+      `INSERT INTO prompt_promotion_intents (id, template_id, content_hash, reason, authority_ref, approval_id, consumed, created_at, consumed_at)
+       VALUES (@id, @templateId, @contentHash, @reason, @authorityRef, @approvalId, 0, @createdAt, NULL)`,
     ).run(intent);
     return intent;
   }
@@ -1749,7 +1795,8 @@ export class PowRepository {
   getPromotionIntent(id: string): PromptPromotionIntent | null {
     const row = this.sqlite.prepare(
       `SELECT id, template_id AS templateId, content_hash AS contentHash, reason, authority_ref AS authorityRef,
-       consumed, created_at AS createdAt, consumed_at AS consumedAt FROM prompt_promotion_intents WHERE id = ?`,
+       approval_id AS approvalId, consumed, created_at AS createdAt, consumed_at AS consumedAt
+       FROM prompt_promotion_intents WHERE id = ?`,
     ).get(id) as Record<string, unknown> | undefined;
     return row === undefined ? null : this.promotionIntentFromRow(row);
   }

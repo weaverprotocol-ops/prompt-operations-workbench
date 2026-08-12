@@ -104,7 +104,7 @@ const fixture = (): Fixture => {
   // promotion each time. The bootstrap flow itself — a template's genuine first promotion, with no
   // prior canonical version — is exercised through the real preparePromotion/recordPromotion path
   // in the "first-promotion bootstrap (M7)" describe block further down, not here.
-  const intent = repository.createPromotionIntent(created.template.id, promptSpecHash(promptContent()), "optimizer_promotion", "setup-authority");
+  const intent = repository.createPromotionIntent(created.template.id, promptSpecHash(promptContent()), "optimizer_promotion", "setup-authority", null);
   const canonical = repository.appendPromptVersion(created.template.id, promptContent(), 0, {
     changeNote: "Seed an initial canonical version for fixture setup",
     state: "canonical",
@@ -603,6 +603,60 @@ describe("first-promotion bootstrap (M7)", () => {
     expect(f.optimizer.getCanonicalPromptVersion(f.templateId)?.id).toBe(record.promotedVersionId);
   });
 
+  it("binds the promotion intent to the approval that authorized it, closing approval -> intent -> version", () => {
+    const f = bootstrapFixture();
+    const set = sealedProposalSet(f);
+    const { experiment, reviewId } = promotableExperiment(f, set);
+    const approval = f.optimizer.preparePromotion({
+      projectId: f.projectId, templateId: f.templateId, proposalSetId: set.id,
+      diffHash: set.set.proposals[0]?.diffHash as string, experimentId: experiment.id, rollbackTargetVersionId: null,
+    });
+    const record = f.optimizer.recordPromotion({
+      projectId: f.projectId, templateId: f.templateId, approvalId: approval.id, approvalHash: approval.approvalHash,
+      weakeningAcknowledged: false, authorityRef: "local-user-review", rubricReviewId: reviewId,
+    });
+
+    // Walk the chain the way an auditor would: promoted version -> its bound intent -> approval.
+    const promoted = f.repository.getPromptVersion(record.promotedVersionId);
+    expect(promoted?.promotionIntentId, "the promoted version must carry its intent").not.toBeNull();
+    const intent = f.repository.getPromotionIntent(promoted?.promotionIntentId as string);
+    expect(intent?.approvalId, "the intent must name the approval that authorized it").toBe(approval.id);
+    expect(intent?.consumed, "the intent must have been consumed by the promotion").toBe(true);
+  });
+
+  it("records a null approval on rollback intents, because rollback is single-phase with no approval row", () => {
+    const f = fixture();
+    const record = f.optimizer.recordRollback({
+      projectId: f.projectId, templateId: f.templateId, targetVersionId: f.canonicalVersionId,
+      weakeningAcknowledged: false, authorityRef: "local-user-review",
+    });
+    const promoted = f.repository.getPromptVersion(record.promotedVersionId);
+    const intent = f.repository.getPromotionIntent(promoted?.promotionIntentId as string);
+    expect(intent?.reason).toBe("optimizer_rollback");
+    expect(intent?.approvalId, "rollback has no approval row to point at").toBeNull();
+  });
+
+  it("refuses to rewrite approval_id after the fact, so the trace cannot be forged post hoc", () => {
+    const f = bootstrapFixture();
+    const set = sealedProposalSet(f);
+    const { experiment, reviewId } = promotableExperiment(f, set);
+    const approval = f.optimizer.preparePromotion({
+      projectId: f.projectId, templateId: f.templateId, proposalSetId: set.id,
+      diffHash: set.set.proposals[0]?.diffHash as string, experimentId: experiment.id, rollbackTargetVersionId: null,
+    });
+    const record = f.optimizer.recordPromotion({
+      projectId: f.projectId, templateId: f.templateId, approvalId: approval.id, approvalHash: approval.approvalHash,
+      weakeningAcknowledged: false, authorityRef: "local-user-review", rubricReviewId: reviewId,
+    });
+    const promoted = f.repository.getPromptVersion(record.promotedVersionId);
+    // The only UPDATE the consume-only trigger permits is consumption; 0008 added approval_id to
+    // the immutable column list so that update cannot smuggle a different approval in with it.
+    expect(() => f.repository.sqlite
+      .prepare("UPDATE prompt_promotion_intents SET consumed = 1, consumed_at = ?, approval_id = ? WHERE id = ?")
+      .run(nowInstant(), newId(), promoted?.promotionIntentId as string))
+      .toThrow(/already consumed|immutable except consumption/);
+  });
+
   it("rejects a null rollback target at prepare time once the template already has a canonical version", () => {
     const f = fixture(); // the normal fixture already seeds a canonical version
     const set = sealedProposalSet(f);
@@ -623,7 +677,7 @@ describe("first-promotion bootstrap (M7)", () => {
     });
     // Simulate a canonical version appearing between prepare and confirm — recordPromotion must
     // re-resolve templateHasCanonicalVersion live, not trust prepare time's snapshot.
-    const intent = f.repository.createPromotionIntent(f.templateId, promptSpecHash(promptContent("A different canonical, meanwhile.")), "optimizer_promotion", "meanwhile");
+    const intent = f.repository.createPromotionIntent(f.templateId, promptSpecHash(promptContent("A different canonical, meanwhile.")), "optimizer_promotion", "meanwhile", null);
     f.repository.appendPromptVersion(f.templateId, promptContent("A different canonical, meanwhile."), f.repository.getPromptTemplate(f.templateId)?.rowVersion as number, {
       changeNote: "Simulates a race", state: "canonical", promotionIntentId: intent.id,
     });

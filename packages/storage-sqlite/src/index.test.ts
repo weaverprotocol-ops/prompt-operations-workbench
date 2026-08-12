@@ -289,6 +289,7 @@ describe("PowRepository", () => {
       promptSpecHash(candidateContent),
       "optimizer_promotion",
       "local-user-review-1",
+      null,
     );
     const candidate = first.appendPromptVersion(created.template.id, candidateContent, 0, {
       changeNote: "Require a source note",
@@ -309,6 +310,7 @@ describe("PowRepository", () => {
       promptSpecHash(candidateContent),
       "optimizer_promotion",
       "local-user-review-2",
+      null,
     );
     const canonical = first.appendPromptVersion(created.template.id, candidateContent, 1, {
       changeNote: "Record authorized canonical selection",

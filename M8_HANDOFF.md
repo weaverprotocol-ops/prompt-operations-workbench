@@ -132,9 +132,9 @@ The E2E agent initially reported "12/12" security-matrix coverage, marking six c
 
 - **The Question Tree is session-scoped and does not survive a reload.** The user's answers do, because they fold into the persisted brief. `QuestionNode` has no storage anywhere — no table, no repository method, no domain type — and adding one means a migration in the most governance-sensitive package in the repo. That was deliberately not authorized inside this milestone rather than half-built. The limit is documented in the component, in `ARCHITECTURE.md`, and in `README.md`.
 - ~~**Playbooks are not yet reachable from the UI.**~~ **Closed in the follow-up slice below.**
-- **The RFP pack is still not surfaced in the UI**; it is a conformance reference validated by its own 50-test suite.
-- **SEC-07 has no automated coverage** (above). Hostile-Markdown rendering should be verified in a browser before any release that renders user-supplied Markdown.
-- The two M7 follow-ups remain open and untouched: per-proposal UI field state in `candidate-review-queue.tsx` keyed by diff hash, and the unused `prompt_promotion_intents.approval_id` column.
+- ~~**The RFP pack is still not surfaced in the UI.**~~ **Closed** — now a read-only conformance reference panel.
+- ~~**SEC-07 has no automated coverage.**~~ **Reclassified NOT APPLICABLE** on evidence: the app contains no `dangerouslySetInnerHTML`, no `innerHTML`, and no Markdown-rendering dependency anywhere; provider output and previews are rendered inside `<pre>` as text. It becomes live again the day any component turns user-controlled text into HTML. See `packages/e2e/COVERAGE.md`.
+- ~~**The two M7 follow-ups remain open.**~~ **Both closed** — see below.
 - M6/M7 postponed items are unchanged: offline-mock-only experiments, deterministic non-LLM proposal generation, operator-supplied failure evidence, no rubric-comparison wiring.
 - As with every prior milestone, local project data relies on OS account/disk protection; no application-level encryption is claimed.
 
@@ -191,6 +191,59 @@ per-copy prompt binding shown in the Run Lab → run → pause at the gate → a
 **Not covered.** The route and the gallery component have no automated test; mid-transaction
 rollback cannot be induced from outside and is untested. Both are recorded in
 `packages/e2e/COVERAGE.md`.
+
+## Follow-up slice: closing the M7 follow-ups, SEC-07, and the RFP surface
+
+**1. `prompt_promotion_intents.approval_id` is now written (M7 follow-up).** 0007 added the
+column; nothing ever populated it, so a promoted version could be traced to an intent but never
+to the human decision that authorized it — a hole exactly where M7's governance story claims
+there is none. `createPromotionIntent` now takes `approvalId` as a **required** parameter typed
+`string | null`, so every caller must state which case it is; an optional parameter would invite
+the same silent omission back. Promotion passes the approval it just consumed. Rollback passes
+`null` **by design, not omission** — rollback is single-phase, has no stored approval row, and
+carries its authority via `approvalHash` on the promotion record instead.
+
+Migration `0008_m8_promotion_approval_trace` closes the matching integrity gap: 0007's
+consume-only trigger enumerates immutable columns by name, so `approval_id` — added by that same
+migration — was silently mutable on the one UPDATE the trigger permits. An audit field that can
+be rewritten after the fact is not evidence of anything. 0007's SQL and pinned hash are
+untouched; 0008 only replaces the trigger by name. Three tests cover it: the chain resolves
+version → intent → approval, rollback records null, and a post-hoc rewrite of `approval_id` is
+rejected by the database.
+
+**2. Per-proposal review-queue state (M7 follow-up).** `datasetId`, `checkSuiteId`,
+`rubricReviewId`, `rollbackTargetVersionId` and `authorityRef` in `candidate-review-queue.tsx`
+were single shared values across every proposal in the queue; entering one while reviewing a
+proposal left it populated when the reviewer switched. All five are now keyed by `diffHash`,
+matching the existing `acknowledgedWeakening` / `preparedApprovals` idiom.
+`rollbackTargetVersionId` was the serious one — a governance control that names what a promotion
+rolls back to.
+
+Rollback additionally got **its own** `rollbackAuthorityRef`, keyed by promotion-record id. An
+intermediate version had rollback reuse whichever proposal's `authorityRef` happened to be filled
+in first; that is a different governance decision about a different object, and it would have
+written an arbitrary, insertion-order-dependent reviewer reference into an append-only ledger.
+
+**3. SEC-07 reclassified NOT APPLICABLE, with evidence.** The repository contains no
+`dangerouslySetInnerHTML`, no `innerHTML`/`outerHTML`/`insertAdjacentHTML`, and no
+Markdown-rendering dependency in any `package.json`. `outputFormat.kind: "markdown"` is metadata
+sent to a provider, not a client-side render instruction; provider output and previews are placed
+in `<pre>` as text. CSP is a backstop, not the reason. This is not "covered" — there is nothing
+to cover. It becomes live the day any component renders user-controlled text as HTML, and must be
+tested before that ships.
+
+**4. The RFP pack is surfaced as a read-only reference.** `GET /api/v1/domain-packs` serves the
+pack's thirteen stages, fail-closed gates, seven state namespaces, five evidence statuses and
+release requirements; `DomainPackReference` renders them. **There is no POST**: unlike a playbook
+the pack is a conformance contract with no workflow or prompt to instantiate, and offering a
+"use this" button would misrepresent what it is. The route imports `@pow/domain-packs` directly
+rather than routing through `@pow/application`, so RFP concepts stay out of general POW contracts
+as `ARCHITECTURE.md` requires.
+
+**Still open after this slice:** durable `QuestionNode` storage (needs a migration in the
+governance-sensitive storage package); no automated test for the playbooks or domain-packs routes
+or their components; mid-transaction rollback in `materialize` still cannot be induced from
+outside. The canonical plan ends at M8 — anything further comes from `docs/planning/`.
 
 ## Primary references
 

@@ -91,17 +91,29 @@ export function CandidateReviewQueue({ selectedProjectId, csrfToken, promptTempl
   const [failureLines, setFailureLines] = useState("no_banned_phrase|banned_phrases|example phrase to forbid");
   const [tokenEnvelope, setTokenEnvelope] = useState("");
 
-  const [datasetId, setDatasetId] = useState("");
-  const [checkSuiteId, setCheckSuiteId] = useState("");
+  /** Keyed by diffHash — dataset selection per proposal for offline experiments. */
+  const [datasetId, setDatasetId] = useState<Record<string, string>>({});
+  /** Keyed by diffHash — check suite selection per proposal for offline experiments. */
+  const [checkSuiteId, setCheckSuiteId] = useState<Record<string, string>>({});
 
-  const [authorityRef, setAuthorityRef] = useState("local-user-review");
-  const [rollbackTargetVersionId, setRollbackTargetVersionId] = useState("");
+  /** Keyed by diffHash — authority reference per proposal, for that proposal's promotion only. */
+  const [authorityRef, setAuthorityRef] = useState<Record<string, string>>({});
+  /** Keyed by diffHash — rollback target version per proposal for promotion preparation. */
+  const [rollbackTargetVersionId, setRollbackTargetVersionId] = useState<Record<string, string>>({});
   const [acknowledgedWeakening, setAcknowledgedWeakening] = useState<Record<string, boolean>>({});
-  const [rubricReviewId, setRubricReviewId] = useState("");
+  /** Keyed by diffHash — rubric review ID per proposal for promotion confirmation. */
+  const [rubricReviewId, setRubricReviewId] = useState<Record<string, string>>({});
   /** Keyed by diffHash — the prepared, hash-identified draft the human is about to confirm (M7 two-phase promotion). */
   const [preparedApprovals, setPreparedApprovals] = useState<Record<string, PromotionApprovalView>>({});
   /** Keyed by promotion-record id — rollback's own weakening acknowledgment (M7, mirrors promotion's). */
   const [rollbackWeakeningAcknowledged, setRollbackWeakeningAcknowledged] = useState<Record<string, boolean>>({});
+  /**
+   * Keyed by promotion-record id — rollback's own authority reference. Deliberately separate
+   * from `authorityRef`: a rollback is a distinct governance decision about a distinct object,
+   * and its authority lands in an append-only ledger. Borrowing a proposal's value would write
+   * whichever proposal the reviewer happened to fill in first.
+   */
+  const [rollbackAuthorityRef, setRollbackAuthorityRef] = useState<Record<string, string>>({});
 
   const effectiveTemplateId = templateId || promptTemplateOptions[0]?.id || "";
 
@@ -182,11 +194,13 @@ export function CandidateReviewQueue({ selectedProjectId, csrfToken, promptTempl
   }
 
   async function runExperiment(proposalSetId: string, diffHash: string) {
-    if (!datasetId || !checkSuiteId) { setError("Choose a dataset and check suite before running an experiment."); return; }
+    const effectiveDatasetId = datasetId[diffHash] ?? "";
+    const effectiveCheckSuiteId = checkSuiteId[diffHash] ?? "";
+    if (!effectiveDatasetId || !effectiveCheckSuiteId) { setError("Choose a dataset and check suite before running an experiment."); return; }
     try {
       await post({
         action: "run_experiment", projectId: selectedProjectId, proposalSetId, diffHash,
-        datasetVersionId: datasetId, checkSuiteVersionId: checkSuiteId, pricingProfileId,
+        datasetVersionId: effectiveDatasetId, checkSuiteVersionId: effectiveCheckSuiteId, pricingProfileId,
       }, "experiment");
       setNotice("Offline experiment complete. Structural signals only — see the eligibility report before treating anything here as quality evidence.");
       await loadQueue(effectiveTemplateId);
@@ -204,14 +218,15 @@ export function CandidateReviewQueue({ selectedProjectId, csrfToken, promptTempl
     // not a missing one (M7 bootstrap fix). The server independently re-verifies this live; the
     // client-side branch here only decides which error message is actionable.
     const isFirstPromotion = queue?.canonicalVersionId == null;
-    if (!rollbackTargetVersionId && !isFirstPromotion) {
+    const effectiveRollbackTargetVersionId = rollbackTargetVersionId[proposal.diffHash] ?? "";
+    if (!effectiveRollbackTargetVersionId && !isFirstPromotion) {
       setError("Choose a rollback target — a version that was previously promoted to canonical.");
       return;
     }
     try {
       const approval = await post<PromotionApprovalView>({
         action: "prepare_promotion", projectId: selectedProjectId, templateId: effectiveTemplateId, proposalSetId,
-        diffHash: proposal.diffHash, experimentId: experiment.id, rollbackTargetVersionId: rollbackTargetVersionId || null,
+        diffHash: proposal.diffHash, experimentId: experiment.id, rollbackTargetVersionId: effectiveRollbackTargetVersionId || null,
       }, "approval");
       setPreparedApprovals((current) => ({ ...current, [proposal.diffHash]: approval }));
       setNotice("Promotion prepared. Review the exact facts below, then confirm.");
@@ -225,25 +240,35 @@ export function CandidateReviewQueue({ selectedProjectId, csrfToken, promptTempl
       setError("This proposal weakens an existing constraint or check. Acknowledge the weakening warning before confirming promotion.");
       return;
     }
+    const effectiveAuthorityRef = authorityRef[proposal.diffHash] ?? "local-user-review";
+    const effectiveRubricReviewId = rubricReviewId[proposal.diffHash] ?? "";
     try {
       const record = await post<PromotionRecordView>({
         action: "request_promotion", projectId: selectedProjectId, templateId: effectiveTemplateId,
         approvalId: approval.id, approvalHash: approval.approvalHash,
-        weakeningAcknowledged: Boolean(acknowledgedWeakening[proposal.diffHash]), authorityRef,
-        rubricReviewId: rubricReviewId.trim() || null,
+        weakeningAcknowledged: Boolean(acknowledgedWeakening[proposal.diffHash]), authorityRef: effectiveAuthorityRef,
+        rubricReviewId: effectiveRubricReviewId.trim() || null,
       }, "promotion");
       setNotice(record.rollbackTargetVersionId === null
         ? `Promoted to canonical version ${record.promotedVersionId}. This was the template's first promotion, so no rollback target was needed.`
         : `Promoted to canonical version ${record.promotedVersionId}. Rollback target recorded: ${record.rollbackTargetVersionId}.`);
       setPreparedApprovals((current) => { const next = { ...current }; delete next[proposal.diffHash]; return next; });
+      setAuthorityRef((current) => { const next = { ...current }; delete next[proposal.diffHash]; return next; });
+      setRollbackTargetVersionId((current) => { const next = { ...current }; delete next[proposal.diffHash]; return next; });
+      setRubricReviewId((current) => { const next = { ...current }; delete next[proposal.diffHash]; return next; });
       await loadQueue(effectiveTemplateId);
     } catch (caught) { setError(caught instanceof Error ? caught.message : "Promotion was blocked."); }
   }
 
   async function requestRollback(recordId: string, targetVersionId: string) {
+    // Rollback carries its own authority, keyed by the ledger record being rolled back. It must
+    // never borrow a proposal's value: that is a different governance decision about a different
+    // object, and picking "whichever proposal was typed into first" would write an arbitrary
+    // reviewer reference into an append-only ledger.
+    const effectiveAuthorityRef = (rollbackAuthorityRef[recordId] ?? "").trim() || "local-user-review";
     try {
       const record = await post<PromotionRecordView>({
-        action: "request_rollback", projectId: selectedProjectId, templateId: effectiveTemplateId, targetVersionId, authorityRef,
+        action: "request_rollback", projectId: selectedProjectId, templateId: effectiveTemplateId, targetVersionId, authorityRef: effectiveAuthorityRef,
         weakeningAcknowledged: Boolean(rollbackWeakeningAcknowledged[recordId]),
       }, "rollback");
       setNotice(`Rolled back to a version reproducing content from ${record.rollbackTargetVersionId}.`);
@@ -332,17 +357,17 @@ export function CandidateReviewQueue({ selectedProjectId, csrfToken, promptTempl
 
           <div className="evaluation-inline">
             <div className="field"><label htmlFor={`optimizer-dataset-${proposal.diffHash}`}>Dataset</label>
-              <select id={`optimizer-dataset-${proposal.diffHash}`} value={datasetId} onChange={(event) => setDatasetId(event.target.value)}>
+              <select id={`optimizer-dataset-${proposal.diffHash}`} value={datasetId[proposal.diffHash] ?? ""} onChange={(event) => setDatasetId((current) => ({ ...current, [proposal.diffHash]: event.target.value }))}>
                 <option value="">Choose dataset</option>{datasets.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}
               </select>
             </div>
             <div className="field"><label htmlFor={`optimizer-checksuite-${proposal.diffHash}`}>Check suite</label>
-              <select id={`optimizer-checksuite-${proposal.diffHash}`} value={checkSuiteId} onChange={(event) => setCheckSuiteId(event.target.value)}>
+              <select id={`optimizer-checksuite-${proposal.diffHash}`} value={checkSuiteId[proposal.diffHash] ?? ""} onChange={(event) => setCheckSuiteId((current) => ({ ...current, [proposal.diffHash]: event.target.value }))}>
                 <option value="">Choose checks</option>{checkSuites.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}
               </select>
             </div>
           </div>
-          <button className="secondary-button" type="button" disabled={busy || !datasetId || !checkSuiteId} onClick={() => void runExperiment(set.id, proposal.diffHash)}>Run offline experiment</button>
+          <button className="secondary-button" type="button" disabled={busy || !(datasetId[proposal.diffHash] ?? "") || !(checkSuiteId[proposal.diffHash] ?? "")} onClick={() => void runExperiment(set.id, proposal.diffHash)}>Run offline experiment</button>
 
           {experiment ? <div className="optimizer-experiment">
             <p><strong>Structural eligibility:</strong> <span className={experiment.eligibility.eligible ? "evaluation-positive" : "message-error"}>{experiment.eligibility.eligible ? "Clean" : "Blocked"}</span></p>
@@ -352,7 +377,7 @@ export function CandidateReviewQueue({ selectedProjectId, csrfToken, promptTempl
 
             <div className="field">
               <label htmlFor={`optimizer-rubric-review-${proposal.diffHash}`}>Rubric review ID <span>Score a compiled validation target in the Evaluation Lab, then paste its review ID here</span></label>
-              <input id={`optimizer-rubric-review-${proposal.diffHash}`} value={rubricReviewId} onChange={(event) => setRubricReviewId(event.target.value)} placeholder="No review yet — promotion will be blocked" />
+              <input id={`optimizer-rubric-review-${proposal.diffHash}`} value={rubricReviewId[proposal.diffHash] ?? ""} onChange={(event) => setRubricReviewId((current) => ({ ...current, [proposal.diffHash]: event.target.value }))} placeholder="No review yet — promotion will be blocked" />
               <ul>
                 {experiment.aggregate.validation.filter((c) => c.targetId !== null).map((c) => <li key={c.caseId}><small>Case <code>{c.caseId}</code> → target <code>{c.targetId}</code> — review it in the Evaluation Lab</small></li>)}
               </ul>
@@ -362,18 +387,18 @@ export function CandidateReviewQueue({ selectedProjectId, csrfToken, promptTempl
               <div className="field"><label htmlFor={`optimizer-rollback-${proposal.diffHash}`}>Rollback target</label>
                 {queue?.canonicalVersionId == null
                   ? <p><small>No rollback target needed — this is this template&apos;s first promotion, so there is nothing prior to roll back to.</small></p>
-                  : <select id={`optimizer-rollback-${proposal.diffHash}`} value={rollbackTargetVersionId} onChange={(event) => setRollbackTargetVersionId(event.target.value)}>
+                  : <select id={`optimizer-rollback-${proposal.diffHash}`} value={rollbackTargetVersionId[proposal.diffHash] ?? ""} onChange={(event) => setRollbackTargetVersionId((current) => ({ ...current, [proposal.diffHash]: event.target.value }))}>
                       <option value="">Choose a previously promoted version</option>
                       {rollbackOptions.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}
                     </select>}
               </div>
               <div className="field"><label htmlFor={`optimizer-authority-${proposal.diffHash}`}>Your authority reference</label>
-                <input id={`optimizer-authority-${proposal.diffHash}`} value={authorityRef} onChange={(event) => setAuthorityRef(event.target.value)} />
+                <input id={`optimizer-authority-${proposal.diffHash}`} value={authorityRef[proposal.diffHash] ?? ""} onChange={(event) => setAuthorityRef((current) => ({ ...current, [proposal.diffHash]: event.target.value }))} />
               </div>
             </div>
 
             {!preparedApprovals[proposal.diffHash] ? <>
-              <button className="secondary-button" type="button" disabled={busy || (!rollbackTargetVersionId && queue?.canonicalVersionId != null)} onClick={() => void preparePromotion(set.id, proposal, experiment)}>Prepare promotion</button>
+              <button className="secondary-button" type="button" disabled={busy || (!(rollbackTargetVersionId[proposal.diffHash] ?? "") && queue?.canonicalVersionId != null)} onClick={() => void preparePromotion(set.id, proposal, experiment)}>Prepare promotion</button>
               <p><small>Prepare captures the exact diff, base version, and rollback target as a hash-identified draft — nothing is written yet. You confirm the exact hash you see below.</small></p>
             </> : (() => {
               const approval = preparedApprovals[proposal.diffHash] as PromotionApprovalView;
@@ -385,7 +410,7 @@ export function CandidateReviewQueue({ selectedProjectId, csrfToken, promptTempl
                   {approval.draft.weakeningChangePaths.map((path) => <li key={path} className="optimizer-diff-weakening"><code>{path}</code></li>)}
                 </ul> : <p><small>No weakening changes in this draft.</small></p>}
                 {draftWeakening ? <label className="check-field"><input type="checkbox" checked={Boolean(acknowledgedWeakening[proposal.diffHash])} onChange={(event) => setAcknowledgedWeakening((current) => ({ ...current, [proposal.diffHash]: event.target.checked }))} />I acknowledge this prepared draft weakens an existing constraint or check</label> : null}
-                <button className="primary-button" type="button" disabled={busy || !authorityRef.trim()} onClick={() => void confirmPromotion(proposal, approval)}>Confirm promotion</button>
+                <button className="primary-button" type="button" disabled={busy || !(authorityRef[proposal.diffHash] ?? "").trim()} onClick={() => void confirmPromotion(proposal, approval)}>Confirm promotion</button>
                 <p><small>Confirm re-checks eligibility fresh against the rubric review ID above and re-derives every fact in this draft against live state — a stale draft (state changed since prepare, or already used) is rejected rather than silently reused.</small></p>
               </div>;
             })()}
@@ -401,7 +426,8 @@ export function CandidateReviewQueue({ selectedProjectId, csrfToken, promptTempl
           <span>#{record.sequence} {record.kind}</span> <code>{record.promotedVersionId.slice(0, 8)}…</code> <small>{record.authorityRef} · {new Date(record.createdAt).toLocaleString()}</small>
           {record.kind === "promotion" && record.rollbackTargetVersionId !== null ? <>
             <label className="check-field"><input type="checkbox" checked={Boolean(rollbackWeakeningAcknowledged[record.id])} onChange={(event) => setRollbackWeakeningAcknowledged((current) => ({ ...current, [record.id]: event.target.checked }))} />I acknowledge this rollback may weaken a constraint or check relative to the current head</label>
-            <button className="text-button" type="button" disabled={busy || !authorityRef.trim()} onClick={() => void requestRollback(record.id, record.rollbackTargetVersionId as string)}>Roll back to prior version</button>
+            <label className="field"><small>Who authorizes this rollback?</small><input maxLength={200} value={rollbackAuthorityRef[record.id] ?? "local-user-review"} onChange={(event) => setRollbackAuthorityRef((current) => ({ ...current, [record.id]: event.target.value }))} /></label>
+            <button className="text-button" type="button" disabled={busy || !(rollbackAuthorityRef[record.id] ?? "local-user-review").trim()} onClick={() => void requestRollback(record.id, record.rollbackTargetVersionId as string)}>Roll back to prior version</button>
           </> : null}
           {record.kind === "promotion" && record.rollbackTargetVersionId === null ? <p><small>This was the template&apos;s first promotion — there is no prior version to roll back to.</small></p> : null}
         </li>)}

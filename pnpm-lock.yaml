@@ -29,6 +29,9 @@ importers:
       '@pow/application':
         specifier: workspace:*
         version: link:../../packages/application
+      '@pow/domain-packs':
+        specifier: workspace:*
+        version: link:../../packages/domain-packs
       '@pow/intake-engine':
         specifier: workspace:*
         version: link:../../packages/intake-engine

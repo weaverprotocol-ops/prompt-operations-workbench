@@ -4,6 +4,7 @@ import { type FormEvent, useEffect, useMemo, useState } from "react";
 
 import { CandidateReviewQueue } from "./components/candidate-review-queue";
 import { EvaluationLab } from "./components/evaluation-lab";
+import { DomainPackReference } from "./components/domain-pack-reference";
 import { GuidedIntake, type ConfirmedBriefPayload } from "./components/guided-intake";
 import { PlaybookGallery, type MaterializedPlaybookResult } from "./components/playbook-gallery";
 import { QuestionTree } from "./components/question-tree";
@@ -1146,6 +1147,8 @@ export default function CommandCenter() {
           currentProviderPlanId={dispatchOutcome?.planId ?? dispatchPlan?.planId ?? null}
         />
       </section>
+      <DomainPackReference />
+
       <section className="evaluation-section" aria-labelledby="optimizer-heading">
         <div className="studio-heading">
           <div><div className="eyebrow">Milestone 6</div><h2 id="optimizer-heading">Candidate Review Queue</h2><p>Proposal-only optimization. Up to three proposals per prompt, each with an exact diff, rationale, hypothesis, targeted metrics, downside, model/config change, and estimated cost.</p></div>

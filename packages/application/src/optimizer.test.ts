@@ -110,7 +110,7 @@ function setup() {
   // Direct low-level seed (bypasses the optimizer service entirely) so most tests below can start
   // from "this template already has promotion history." The bootstrap flow itself is exercised
   // through the real service in bootstrapSetup()/the "first-promotion bootstrap" tests further down.
-  const intent = repository.createPromotionIntent(created.template.id, promptSpecHash(promptContent()), "optimizer_promotion", "setup-authority");
+  const intent = repository.createPromotionIntent(created.template.id, promptSpecHash(promptContent()), "optimizer_promotion", "setup-authority", null);
   const canonical = repository.appendPromptVersion(created.template.id, promptContent(), 0, {
     changeNote: "Seed an initial canonical version for fixture setup", state: "canonical", promotionIntentId: intent.id,
   });

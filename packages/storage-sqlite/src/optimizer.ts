@@ -666,7 +666,10 @@ export class SqliteOptimizerRepository {
       // (e.g. a concurrent row_version conflict) rolls this back too, so a failed attempt never
       // burns an approval the human has not actually succeeded in using.
       this.consumePromotionApproval(approval.id);
-      const intent = this.repository.createPromotionIntent(command.templateId, promptSpecHash(proposal.proposedSpec), "optimizer_promotion", command.authorityRef);
+      // Bound to the approval just consumed, completing the audit chain
+      // approval -> intent -> prompt version. Without it a promoted version can be traced to
+      // an intent but never to the human decision that authorized it.
+      const intent = this.repository.createPromotionIntent(command.templateId, promptSpecHash(proposal.proposedSpec), "optimizer_promotion", command.authorityRef, approval.id);
       const version = this.repository.appendPromptVersion(command.templateId, proposal.proposedSpec, template.rowVersion, {
         changeNote: `Optimizer promotion of proposal ${proposal.diffHash.slice(0, 16)}`,
         state: "canonical",
@@ -723,7 +726,9 @@ export class SqliteOptimizerRepository {
 
     let record: PromotionRecord | undefined;
     this.repository.sqlite.transaction(() => {
-      const intent = this.repository.createPromotionIntent(command.templateId, target.contentHash, "optimizer_rollback", command.authorityRef);
+      // Null by design, not by omission: rollback is single-phase, so no PromotionApproval row
+      // exists to point at. Its authority is captured by `approvalHash` on the promotion record.
+      const intent = this.repository.createPromotionIntent(command.templateId, target.contentHash, "optimizer_rollback", command.authorityRef, null);
       const version = this.repository.appendPromptVersion(command.templateId, contentToWrite, template.rowVersion, {
         changeNote: `Rollback to version ${target.id}`,
         state: "canonical",

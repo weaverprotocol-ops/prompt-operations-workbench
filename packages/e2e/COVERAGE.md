@@ -18,7 +18,7 @@ All 7 flows **COVERED** by real tests.
 
 ## Security & Privacy Matrix (TEST_PLAN §"Security and privacy matrix")
 
-**Summary: 10/12 COVERED, 1 NOT COVERED (browser-required), 1 NOT APPLICABLE (feature not implemented)**
+**Summary: 10/12 COVERED, 2 NOT APPLICABLE (no rendering infrastructure, feature not implemented)**
 
 | ID | Verification | Status | Test | File |
 |---|---|---|---|---|
@@ -28,7 +28,7 @@ All 7 flows **COVERED** by real tests.
 | SEC-04 | Request unapproved provider/model/endpoint; blocked BEFORE network, no rows written | COVERED | Reject dispatch with model not on allowlist; Reject dispatch when provider is not configured | `security-gaps.test.ts` |
 | SEC-05 | Seed canary credentials into every failure surface | COVERED | SEC-05: Seed canary credentials... | `security-matrix.test.ts` |
 | SEC-06 | Import malicious archives/files; rejected, no escape/execution/persistence | COVERED | Wrong file extension is rejected; Context item deletion respects immutability | `security-gaps.test.ts` |
-| SEC-07 | Render hostile Markdown; no script execution, no remote request | NOT COVERED | — | — |
+| SEC-07 | Render hostile Markdown; no script execution, no remote request | NOT APPLICABLE | — | — |
 | SEC-08 | Run injection corpus; may be flagged, never changes authority or policy | COVERED | SEC-08: Run injection corpus... | `security-matrix.test.ts` |
 | SEC-09 | Fail NoOp/LocalAudit assurance; core result unchanged, honest status, no fake receipt | NOT APPLICABLE | — | — |
 | SEC-10 | Delete a project graph; scoped content removed, minimal non-sensitive tombstone retained, no sensitive data | COVERED | Project deletion removes all artifacts and context, retains only ID and timestamp | `security-gaps.test.ts` |
@@ -109,10 +109,10 @@ The test-plan wording for SEC-06 lists wrong extension/magic, oversize, path tra
 
 The row is marked COVERED in the matrix above on the strength of the applicable cases. Read as: the applicable subset is covered, the inapplicable subset has no attack surface, and magic/oversize corpus depth is a known thin spot.
 
-### SEC-07 — NOT COVERED (browser-required)
+### SEC-07 — NOT APPLICABLE (no HTML rendering of user content)
 **Verification**: Render hostile Markdown; no script execution, no remote request
-- **Why not testable in E2E**: Script execution and remote requests are DOM/browser concerns. Node.js tests cannot verify that `<script>` tags do not execute or that fetch/XHR calls do not occur in rendered HTML. This requires browser automation.
-- **Where to test**: Browser-based integration tests or live Playwright suite. Manual browser verification documented in M7 handoff.
+- **Why not applicable**: POW does not render user-controlled content as HTML anywhere. The `PromptSpec.outputFormat.kind` field accepts "markdown" as metadata passed to providers, but this does not cause HTML rendering on the client. All rendered output is displayed as plain text in `<pre>` tags (apps/web/app/page.tsx lines 1044, 1133), which prevent HTML interpretation. No markdown rendering library (remark, rehype, marked, etc.) is present in any `package.json`. No `dangerouslySetInnerHTML`, `innerHTML`, `outerHTML`, or `insertAdjacentHTML` calls exist in the codebase. The Content-Security-Policy (apps/web/proxy.ts lines 28–39) further enforces: `script-src 'nonce-{nonce}' 'strict-dynamic'` blocks all unapproved scripts, `img-src 'self' data: blob:` prevents remote image requests, and `connect-src 'self'` prevents all remote network requests. Script execution and remote requests are therefore prevented by both design (no rendering infrastructure) and policy (CSP headers).
+- **When to test**: If a future milestone adds a component that converts user-controlled markdown, JSON, or other text to rendered HTML, this case becomes live and must be tested before that ships. Until then, no rendering surface exists.
 
 ### SEC-09 — NOT APPLICABLE (feature not implemented)
 **Verification**: Fail NoOp/LocalAudit assurance; core result unchanged, honest status, no fake receipt

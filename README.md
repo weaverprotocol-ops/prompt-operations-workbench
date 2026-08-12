@@ -104,7 +104,7 @@ Known limitations:
 
 - the Question Tree itself is session-scoped and does not survive a reload; the user's answers do, because they are folded into the persisted brief. Durable question storage needs a new migration and is deferred;
 - copying a playbook stores each seed prompt in full, but **saving a revision to one from Prompt Studio flattens it** — the editor round-trips through the simplified authoring draft, so a seed prompt's quality checks and its detailed JSON output schema are replaced by a generic `{result: string}` contract. This is pre-existing editor behavior; the copy itself is lossless;
-- the RFP Evidence Engine pack is a validated conformance reference and is still not surfaced anywhere in the UI;
+- the RFP Evidence Engine pack appears in the UI as a **read-only conformance reference** — its thirteen stages, fail-closed gates, state namespaces and release requirements. It is a contract to build against, not a template: unlike a starter playbook there is no workflow or prompt to copy, and POW does not execute an RFP process for you;
 - Milestone 8's forward-planning half is documentation only, by design. See [docs/planning/](docs/planning/) — nothing there is implemented.
 
 ## Documentation

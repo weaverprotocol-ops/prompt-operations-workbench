@@ -2632,6 +2632,202 @@ select:hover {
   text-align: left;
 }
 
+.domain-pack-section {
+  margin-top: 6.5rem;
+  scroll-margin-top: 1rem;
+}
+
+.domain-pack-body {
+  display: grid;
+  gap: 1.5rem;
+}
+
+.domain-pack-note {
+  padding: 1.15rem;
+  background: rgba(220, 236, 228, 0.15);
+  border-left: 3px solid var(--mint);
+  border-radius: 0.85rem;
+  color: var(--ink);
+  font-size: 0.95rem;
+  line-height: 1.6;
+}
+
+.domain-pack-note strong {
+  color: var(--ink);
+}
+
+.domain-pack-facts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1.5rem;
+  padding: 1.5rem;
+  background: rgba(255, 254, 249, 0.7);
+  border: 1px solid var(--line);
+  border-radius: 1rem;
+}
+
+.domain-pack-facts > div {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.domain-pack-facts small {
+  color: var(--forest);
+  font-size: 0.74rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.domain-pack-chips,
+.domain-pack-rules {
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.55rem;
+  list-style: none;
+}
+
+.domain-pack-chips li {
+  padding: 0.55rem 0.75rem;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 0.6rem;
+  font-size: 0.85rem;
+}
+
+.domain-pack-chips code {
+  padding: 0.1rem 0.3rem;
+  color: var(--forest-dark);
+  background: var(--mint);
+  border-radius: 0.3rem;
+  font-size: 0.8rem;
+  font-family: monospace;
+}
+
+.domain-pack-rules li {
+  padding: 0.55rem 0.75rem;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 0.6rem;
+  font-size: 0.85rem;
+  color: var(--ink);
+  line-height: 1.55;
+}
+
+.domain-pack-stages {
+  margin: 1.5rem 0 0;
+  padding: 0;
+  display: grid;
+  gap: 1rem;
+  list-style: none;
+}
+
+.domain-pack-stages li {
+  padding: 1.25rem;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 0.9rem;
+  display: grid;
+  gap: 0.75rem;
+}
+
+.stage-headline {
+  display: flex;
+  align-items: baseline;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.stage-headline code {
+  padding: 0.15rem 0.4rem;
+  background: rgba(23, 79, 63, 0.05);
+  border: 1px solid var(--line);
+  border-radius: 0.3rem;
+  color: var(--ink-soft);
+  font-size: 0.8rem;
+  font-family: monospace;
+  font-weight: 500;
+  word-break: break-word;
+}
+
+.stage-headline strong {
+  color: var(--ink);
+  font-size: 1.05rem;
+  font-weight: 600;
+}
+
+.stage-gate {
+  margin: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  font-size: 0.9rem;
+  line-height: 1.6;
+  color: var(--ink-soft);
+}
+
+.gate-closed {
+  display: inline-block;
+  padding: 0.35rem 0.65rem;
+  background: rgba(23, 79, 63, 0.08);
+  border: 1px solid var(--forest);
+  border-radius: 0.4rem;
+  color: var(--forest-dark);
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.gate-open {
+  display: inline-block;
+  padding: 0.35rem 0.65rem;
+  background: rgba(157, 45, 53, 0.08);
+  border: 1px solid var(--danger);
+  border-radius: 0.4rem;
+  color: var(--danger);
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.stage-gate code {
+  padding: 0.1rem 0.3rem;
+  color: var(--forest-dark);
+  background: var(--mint);
+  border-radius: 0.3rem;
+  font-size: 0.75rem;
+  font-family: monospace;
+  word-break: break-word;
+}
+
+.domain-pack-provenance {
+  margin-top: 1.5rem;
+  padding-top: 1.5rem;
+  border-top: 1px solid var(--line);
+  color: var(--ink-soft);
+  font-size: 0.8rem;
+  line-height: 1.5;
+}
+
+.domain-pack-provenance code {
+  padding: 0.1rem 0.3rem;
+  color: var(--forest-dark);
+  background: var(--mint);
+  border-radius: 0.3rem;
+  font-size: 0.75rem;
+  font-family: monospace;
+  word-break: break-all;
+}
+
 @media (max-width: 900px) {
   .playbook-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -2650,6 +2846,7 @@ select:hover {
   .option-grid,
   .project-grid,
   .playbook-grid,
+  .domain-pack-facts,
   .output-grid,
   .preview-variables,
   .brief-grid {
