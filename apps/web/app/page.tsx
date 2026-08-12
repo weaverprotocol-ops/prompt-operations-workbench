@@ -5,6 +5,7 @@ import { type FormEvent, useEffect, useMemo, useState } from "react";
 import { CandidateReviewQueue } from "./components/candidate-review-queue";
 import { EvaluationLab } from "./components/evaluation-lab";
 import { GuidedIntake, type ConfirmedBriefPayload } from "./components/guided-intake";
+import { PlaybookGallery, type MaterializedPlaybookResult } from "./components/playbook-gallery";
 import { QuestionTree } from "./components/question-tree";
 import type { QuestionNode } from "@pow/intake-engine";
 
@@ -336,6 +337,13 @@ export default function CommandCenter() {
   const [dispatchMaxOutputTokens, setDispatchMaxOutputTokens] = useState(2_048);
   const [dispatchPlan, setDispatchPlan] = useState<ProviderDispatchPlanView | null>(null);
 
+  /**
+   * Bumped whenever something outside the studio forms writes prompts or workflows —
+   * copying a playbook creates both at once, and the lists are fetched per project, so
+   * without this they would keep showing the pre-copy state until the project changed.
+   */
+  const [libraryVersion, setLibraryVersion] = useState(0);
+
   const [projectQuestions, setProjectQuestions] = useState<QuestionNode[]>([]);
   const [intakeCompleted, setIntakeCompleted] = useState(false);
   const [dispatchOutcome, setDispatchOutcome] = useState<ProviderDispatchOutcomeView | null>(null);
@@ -400,7 +408,7 @@ export default function CommandCenter() {
         setStudioMessage(error instanceof Error ? error.message : "Prompts could not be opened.");
       });
     return () => controller.abort();
-  }, [selectedProjectId]);
+  }, [selectedProjectId, libraryVersion]);
 
   useEffect(() => {
     if (!selectedProjectId) return;
@@ -451,7 +459,7 @@ export default function CommandCenter() {
         setLabMessage(error instanceof Error ? error.message : "Workflows could not be opened.");
       });
     return () => controller.abort();
-  }, [selectedProjectId]);
+  }, [selectedProjectId, libraryVersion]);
 
   async function createProject(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -904,6 +912,11 @@ export default function CommandCenter() {
     }
   }
 
+  function handlePlaybookMaterialized(result: MaterializedPlaybookResult): void {
+    setLibraryVersion((current) => current + 1);
+    void openWorkflow(result.workflowTemplateId);
+  }
+
   return (
     <main id="main-content" className="command-center">
       <section className="hero" aria-labelledby="welcome-heading">
@@ -974,6 +987,13 @@ export default function CommandCenter() {
           onQuestionsChange={setProjectQuestions}
         />
       )}
+
+      <PlaybookGallery
+        selectedProjectId={selectedProjectId}
+        selectedProjectTitle={selectedProject?.title ?? ""}
+        csrfToken={csrfToken}
+        onMaterialized={handlePlaybookMaterialized}
+      />
 
       <section className="studio-section" aria-labelledby="studio-heading">
         <div className="studio-heading">

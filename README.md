@@ -94,7 +94,7 @@ Added:
 
 - guided intake: state a goal in plain language and get a local draft brief with no provider configured, plus 2–4 material questions;
 - an editable Question Tree (edit, defer, reject, add, reorder) whose answers fold into the persisted brief;
-- ten editable, versioned starter playbooks, each shipping its own complete seed PromptSpecs so a materialized playbook runs without any prompt authoring;
+- ten editable, versioned starter playbooks, each shipping its own complete seed PromptSpecs so a materialized playbook runs without any prompt authoring. A **Starter playbooks** section in the Command Center copies one into the selected project: its prompts and workflow become ordinary editable entries, correctly bound to each other, and the workflow is immediately runnable. Copies are independent — editing one never touches the seed or another copy;
 - the RFP Evidence Engine conformance domain pack under the stable ID `rfp-evidence-engine@1.0.0` — 7 state namespaces, 13 ordered stages with fail-closed gates, 5 evidence statuses, and an explicit human release requiring a named actor and five-point certification;
 - onboarding, basic/expert help, and privacy/data-deletion/AI-limits documentation;
 - an accessibility, responsive, empty/error/loading and performance pass;
@@ -103,6 +103,8 @@ Added:
 Known limitations:
 
 - the Question Tree itself is session-scoped and does not survive a reload; the user's answers do, because they are folded into the persisted brief. Durable question storage needs a new migration and is deferred;
+- copying a playbook stores each seed prompt in full, but **saving a revision to one from Prompt Studio flattens it** — the editor round-trips through the simplified authoring draft, so a seed prompt's quality checks and its detailed JSON output schema are replaced by a generic `{result: string}` contract. This is pre-existing editor behavior; the copy itself is lossless;
+- the RFP Evidence Engine pack is a validated conformance reference and is still not surfaced anywhere in the UI;
 - Milestone 8's forward-planning half is documentation only, by design. See [docs/planning/](docs/planning/) — nothing there is implemented.
 
 ## Documentation

@@ -2506,6 +2506,138 @@ select:hover {
   padding: 0.3rem 0;
 }
 
+.playbook-section {
+  margin-top: 6.5rem;
+  scroll-margin-top: 1rem;
+}
+
+.playbook-grid {
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1rem;
+  list-style: none;
+}
+
+.playbook-card {
+  min-height: 220px;
+  padding: 1.25rem;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 1rem;
+}
+
+.playbook-card h3 {
+  margin: 0 0 0.6rem;
+  font-size: 1.15rem;
+}
+
+.playbook-card-body {
+  display: flex;
+  flex-direction: column;
+}
+
+.playbook-description {
+  margin: 0 0 0.75rem;
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--ink-soft);
+  font-size: 0.84rem;
+  line-height: 1.55;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+.playbook-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  margin-bottom: 0.75rem;
+  color: var(--ink-soft);
+  font-size: 0.76rem;
+  font-weight: 700;
+}
+
+.playbook-version {
+  opacity: 0.8;
+}
+
+.playbook-detail {
+  margin-top: 0.75rem;
+  padding: 0.75rem 0.85rem;
+  display: grid;
+  gap: 0.5rem;
+  background: rgba(220, 236, 228, 0.15);
+  border-left: 2px solid var(--mint);
+  border-radius: 0.6rem;
+}
+
+.playbook-purpose {
+  margin: 0;
+  color: var(--ink);
+  font-size: 0.82rem;
+  line-height: 1.55;
+}
+
+.playbook-steps {
+  margin: 0.5rem 0 0;
+  padding-left: 1.25rem;
+  color: var(--ink-soft);
+  font-size: 0.78rem;
+  line-height: 1.5;
+}
+
+.playbook-steps li {
+  margin-bottom: 0.35rem;
+}
+
+.playbook-steps li span {
+  margin-right: 0.3rem;
+  font-weight: 700;
+  color: var(--forest);
+}
+
+.playbook-provenance {
+  margin: 0.5rem 0 0;
+  padding-top: 0.5rem;
+  border-top: 1px solid rgba(23, 79, 63, 0.1);
+  color: var(--ink-soft);
+  font-size: 0.72rem;
+}
+
+.playbook-provenance code {
+  padding: 0.1rem 0.3rem;
+  color: var(--forest-dark);
+  background: var(--mint);
+  border-radius: 0.3rem;
+  font-family: monospace;
+  font-size: 0.66rem;
+  word-break: break-all;
+}
+
+.playbook-use {
+  margin-top: auto;
+}
+
+.playbook-card .text-button {
+  /* 2.75rem = 44px (WCAG 2.2 AA 2.5.8). The bare `.text-button` rule sets `padding: 0` and
+     no height, which renders this disclosure control at 16px. Scoped to the card so the
+     rest of the app's text buttons keep their current layout. */
+  min-height: 2.75rem;
+  align-self: flex-start;
+  padding: 0.5rem 0;
+  text-align: left;
+}
+
+@media (max-width: 900px) {
+  .playbook-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 @keyframes spin {
   to { transform: rotate(360deg); }
 }
@@ -2517,6 +2649,7 @@ select:hover {
 
   .option-grid,
   .project-grid,
+  .playbook-grid,
   .output-grid,
   .preview-variables,
   .brief-grid {

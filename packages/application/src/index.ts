@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
 import { canonicalJson, newId, nowInstant, ProjectBriefPayloadSchema, type ContextManifest, type JsonValue } from "@pow/domain";
+import { allPlaybookSeeds, getPlaybookById, type PlaybookSeed } from "@pow/playbooks";
 import {
   compilePrompt,
   diffPromptSpecs,
@@ -133,6 +134,25 @@ export interface WorkflowDetail {
   readonly description: string;
   readonly steps: readonly WorkflowStepDraft[];
   readonly history: readonly { readonly id: string; readonly revisionNumber: number; readonly changeNote: string; readonly createdAt: string }[];
+}
+
+export interface PlaybookCatalogEntry {
+  readonly id: string;
+  readonly version: string;
+  readonly title: string;
+  readonly description: string;
+  readonly purpose: string;
+  readonly stepCount: number;
+  readonly promptCount: number;
+  /** Identity of the immutable seed this copy came from, for provenance. */
+  readonly contentHash: string;
+  readonly stepTypes: readonly WorkflowStepDraft["type"][];
+}
+
+export interface MaterializedPlaybookView {
+  readonly playbook: PlaybookCatalogEntry;
+  readonly workflow: WorkflowDetail;
+  readonly prompts: readonly PromptSummary[];
 }
 
 export interface WorkflowRunView {
@@ -286,6 +306,13 @@ export class WorkflowCommandError extends Error {
   public constructor(message: string) {
     super(message);
     this.name = "WorkflowCommandError";
+  }
+}
+
+export class PlaybookNotFoundError extends Error {
+  public constructor(message: string) {
+    super(message);
+    this.name = "PlaybookNotFoundError";
   }
 }
 
@@ -449,6 +476,37 @@ function draftPrompt(spec: PromptSpec): PromptDraftSpec {
       instructions: spec.outputContract.instructions,
     },
   };
+}
+
+function playbookEntry(seed: PlaybookSeed): PlaybookCatalogEntry {
+  return {
+    id: seed.id,
+    version: seed.version,
+    title: seed.title,
+    description: seed.description,
+    purpose: seed.purpose,
+    stepCount: seed.spec.steps.length,
+    promptCount: seed.prompts.length,
+    contentHash: seed.contentHash,
+    stepTypes: seed.spec.steps.map((step) => step.type),
+  };
+}
+
+/**
+ * Prompt and workflow names are not unique in storage, so materializing the same
+ * playbook twice would otherwise produce two identically named entries in the library
+ * with no way to tell them apart. Suffix instead, and record the name as taken so a
+ * single materialization cannot collide with itself.
+ */
+function uniqueLabel(preferred: string, taken: Set<string>): string {
+  let candidate = preferred;
+  let ordinal = 2;
+  while (taken.has(candidate)) {
+    candidate = `${preferred} (${ordinal})`;
+    ordinal += 1;
+  }
+  taken.add(candidate);
+  return candidate;
 }
 
 function diffValue(value: JsonValue | undefined): string | null {
@@ -1186,6 +1244,66 @@ export function createApplication(options?: ApplicationOptions) {
           priorTokenTotal: run.tokenTotal,
           priorCostMicrousdTotal: run.costMicrousdTotal,
         });
+      },
+    },
+    playbooks: {
+      catalog(): PlaybookCatalogEntry[] {
+        return allPlaybookSeeds.map(playbookEntry);
+      },
+      /**
+       * Copies a seed playbook into a project as ordinary, fully editable prompts and a
+       * workflow. The whole copy runs inside one SQLite transaction: a playbook either
+       * lands complete or not at all, so a failure part-way through cannot strand prompt
+       * templates that no workflow references.
+       */
+      async materialize(command: { projectId: string; playbookId: string }): Promise<MaterializedPlaybookView> {
+        ownedProject(command.projectId);
+        const seed = getPlaybookById(command.playbookId);
+        if (seed === undefined) throw new PlaybookNotFoundError(`playbook not found: ${command.playbookId}`);
+
+        const takenPromptNames = new Set(repository.listPromptTemplates(command.projectId).map((template) => template.name));
+        const takenWorkflowNames = new Set(repository.listWorkflowTemplates(command.projectId).map((template) => template.name));
+
+        const created = repository.sqlite.transaction(() => {
+          // Seed prompt IDs are authoring-time labels, not storage IDs. Bind the workflow
+          // to the IDs SQLite just assigned, or the workflow's prompt-scope check fails.
+          const bindings = new Map<string, { templateId: string; versionId: string }>();
+          const promptTemplateIds: string[] = [];
+          for (const promptSeed of seed.prompts) {
+            const record = repository.createPromptTemplate(command.projectId, promptSeed.spec, {
+              name: uniqueLabel(promptSeed.spec.name, takenPromptNames),
+              state: "draft",
+              changeNote: `Seeded from playbook ${seed.id}@${seed.version}`,
+            });
+            bindings.set(promptSeed.id, { templateId: record.template.id, versionId: record.version.id });
+            promptTemplateIds.push(record.template.id);
+          }
+
+          const spec = WorkflowSpecSchema.parse({
+            ...structuredClone(seed.spec),
+            name: uniqueLabel(seed.spec.name, takenWorkflowNames),
+            steps: seed.spec.steps.map((step) => {
+              const binding = step.promptTemplateId === null ? undefined : bindings.get(step.promptTemplateId);
+              return {
+                ...structuredClone(step),
+                promptTemplateId: binding?.templateId ?? null,
+                promptVersionId: binding?.versionId ?? null,
+              };
+            }),
+          });
+          const workflow = repository.createWorkflowTemplate(command.projectId, spec, {
+            name: spec.name,
+            description: seed.description,
+            changeNote: `Seeded from playbook ${seed.id}@${seed.version}`,
+          });
+          return { workflowTemplateId: workflow.template.id, promptTemplateIds };
+        })();
+
+        return {
+          playbook: playbookEntry(seed),
+          workflow: workflowDetail(created.workflowTemplateId),
+          prompts: created.promptTemplateIds.map((templateId) => promptSummary(ownedTemplate(templateId))),
+        };
       },
     },
     providers: {

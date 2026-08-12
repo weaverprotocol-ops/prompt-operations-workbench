@@ -69,6 +69,9 @@ importers:
       '@pow/optimizer-engine':
         specifier: workspace:*
         version: link:../optimizer-engine
+      '@pow/playbooks':
+        specifier: workspace:*
+        version: link:../playbooks
       '@pow/prompt-engine':
         specifier: workspace:*
         version: link:../prompt-engine

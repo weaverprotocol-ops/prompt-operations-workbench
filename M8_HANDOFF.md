@@ -131,8 +131,8 @@ The E2E agent initially reported "12/12" security-matrix coverage, marking six c
 ## Residual risks and deliberate limits
 
 - **The Question Tree is session-scoped and does not survive a reload.** The user's answers do, because they fold into the persisted brief. `QuestionNode` has no storage anywhere — no table, no repository method, no domain type — and adding one means a migration in the most governance-sensitive package in the repo. That was deliberately not authorized inside this milestone rather than half-built. The limit is documented in the component, in `ARCHITECTURE.md`, and in `README.md`.
-- **Playbooks are not yet reachable from the UI.** `@pow/playbooks` is complete, tested, and materializes correctly, but no Command Center surface lists or instantiates a playbook yet. The package is a library this milestone; wiring it into the workspace is the natural next slice.
-- **The RFP pack is likewise not surfaced in the UI**; it is a conformance reference validated by its own 50-test suite.
+- ~~**Playbooks are not yet reachable from the UI.**~~ **Closed in the follow-up slice below.**
+- **The RFP pack is still not surfaced in the UI**; it is a conformance reference validated by its own 50-test suite.
 - **SEC-07 has no automated coverage** (above). Hostile-Markdown rendering should be verified in a browser before any release that renders user-supplied Markdown.
 - The two M7 follow-ups remain open and untouched: per-proposal UI field state in `candidate-review-queue.tsx` keyed by diff hash, and the unused `prompt_promotion_intents.approval_id` column.
 - M6/M7 postponed items are unchanged: offline-mock-only experiments, deterministic non-LLM proposal generation, operator-supplied failure evidence, no rubric-comparison wiring.
@@ -146,11 +146,51 @@ New: `apps/web/app/components/guided-intake.tsx`, `apps/web/app/components/quest
 
 Modified: `apps/web/app/page.tsx` (intake integration, brief persistence, `rowVersion`), `apps/web/app/api/v1/projects/route.ts` (`appendBrief` action, error mapping), `apps/web/app/globals.css` (polish pass, touch targets), `packages/application/src/index.ts` (`appendBrief`, `ProjectSummary.rowVersion`, two error classes), `README.md`, `ARCHITECTURE.md` (new Intake boundary section), and version bumps to `0.8.0-m8`.
 
+Follow-up slice adds: `apps/web/app/api/v1/playbooks/route.ts`, `apps/web/app/components/playbook-gallery.tsx`, `packages/application/src/playbooks.test.ts`, `packages/e2e/src/playbook-path.test.ts`; modifies `packages/application/src/index.ts` (`playbooks` service, `PlaybookCatalogEntry`, `MaterializedPlaybookView`, `PlaybookNotFoundError`), `packages/application/package.json` (adds `@pow/playbooks`), `apps/web/app/page.tsx` (gallery + `libraryVersion` refresh), `apps/web/app/globals.css`, `packages/e2e/COVERAGE.md`.
+
 ## Next milestone
 
 The canonical plan ends at Milestone 8. There is no Milestone 9 defined; forward work should be selected from `docs/planning/` and re-planned before any of it is built.
 
-The natural first slices, in order of value: surface the ten playbooks in the Command Center so a user can actually start from one; wire the RFP pack into the UI; then the two M7 follow-ups. Durable Question Tree storage and browser-based SEC-07 verification are the two known gaps from this milestone.
+The natural first slices, in order of value: ~~surface the ten playbooks in the Command Center~~ (done — see below); wire the RFP pack into the UI; then the two M7 follow-ups. Durable Question Tree storage and browser-based SEC-07 verification are the two known gaps from this milestone.
+
+## Follow-up slice: playbooks surfaced in the Command Center
+
+Closes the largest M8 gap — the ten playbooks existed as a tested library that no user could
+reach. A "Starter playbooks" section now sits between the project list and Prompt Studio.
+
+**How a copy works.** `POST /api/v1/playbooks {action:"materialize"}` runs the whole copy
+inside one SQLite transaction: each seed PromptSpec is persisted as a real prompt template,
+then the workflow is persisted with its `llm_run` steps rebound to the IDs SQLite just
+assigned. Seed prompt IDs are authoring-time labels, not storage IDs — binding to them
+would produce a workflow whose steps point at nothing, so the rebinding is the load-bearing
+part. Copies are independent: editing one never affects the seed or another copy.
+
+**Two design decisions worth knowing.**
+
+1. *Prompts are persisted losslessly.* `repository.createPromptTemplate` takes a full
+   `PromptSpec` (`PromptVersionContentSchema` is `PromptSpecSchema`), so the seed's modules —
+   including the `quality` checks — and its real JSON output schema are stored verbatim
+   rather than flattened through the authoring draft. A test asserts this against stored
+   content, not through `prompts.detail()`, which returns the flattened draft and therefore
+   cannot see module fidelity at all. **Caveat:** saving a revision from Prompt Studio *does*
+   flatten the spec, because the editor round-trips through `PromptDraftSpec`. That is
+   pre-existing editor behavior, not introduced here, but it now has a way to bite: edit a
+   materialized playbook prompt and its quality module and JSON schema are replaced by the
+   generic `{result: string}` envelope.
+2. *Names are disambiguated, not deduplicated.* Storage has no unique constraint on prompt
+   or workflow names, so copying the same playbook twice would otherwise produce two
+   identical entries. The second gets a `(2)` suffix.
+
+**Verified.** 7 end-to-end cases asserting exact run states (`awaiting_approval` for gated
+playbooks, `succeeded` for ungated, across all ten), 12 application-service cases, plus a
+manual browser run against real SQLite: copy → duplicate-name disambiguation → correct
+per-copy prompt binding shown in the Run Lab → run → pause at the gate → approve →
+`succeeded` with a hashed export artifact.
+
+**Not covered.** The route and the gallery component have no automated test; mid-transaction
+rollback cannot be induced from outside and is untested. Both are recorded in
+`packages/e2e/COVERAGE.md`.
 
 ## Primary references
 

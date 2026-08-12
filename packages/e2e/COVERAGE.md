@@ -1,6 +1,6 @@
 # E2E Test Suite Coverage — Milestone 8
 
-**Status: GREEN** — 27 tests passing (20 critical-path/governance + 7 security gap tests)
+**Status: GREEN** — 34 tests passing (20 critical-path/governance + 7 security gap tests + 7 playbook path tests)
 
 ## Critical-Path Flows (TEST_PLAN §7, flows 1–7)
 
@@ -49,12 +49,46 @@ All 7 flows **COVERED** by real tests.
 | Workflow run restart does not replay completed steps | Workflow run restart increments sequence without replaying completed steps | `governance-regressions.test.ts` |
 | Concurrent brief mutations serialized by optimistic locking | Concurrent brief mutations are serialized by optimistic locking | `governance-regressions.test.ts` |
 
+## Playbook End-to-End Flows (M8 User Journey)
+
+**7/7 COVERED** by real tests.
+
+| Case | Flow | Test | File |
+|---|---|---|---|
+| A | Copy a gated playbook → run → pause at gate → approve → terminal success | a copied playbook with an approval gate runs, pauses at the gate, and finishes on approval | `playbook-path.test.ts` |
+| B | Copy an ungated playbook → run straight through, every seed step completes | a copied playbook with no approval gate runs straight through to succeeded | `playbook-path.test.ts` |
+| C | All 10 playbooks: real prompt bindings, then run to their expected state | every playbook in the catalog materializes with real bindings and runs to its expected state | `playbook-path.test.ts` |
+| D1 | Unknown playbook ID → project left with exactly zero prompts and zero workflows | D1: Materialize unknown playbook leaves project with zero prompts and zero workflows | `playbook-path.test.ts` |
+| D2 | Unknown project ID → rejected | D2: Materialize into non-existent project is rejected and writes nothing | `playbook-path.test.ts` |
+| D3 | Same playbook twice → two independent workflows bound to different prompt IDs | D3: Materializing same playbook twice yields independent workflows with different prompt IDs | `playbook-path.test.ts` |
+| D4 | `llm_run` steps never reference a prompt belonging to a different project | D4: Materialized workflow llm_run steps never reference a prompt from a different project | `playbook-path.test.ts` |
+
+Cases A, B and C assert the exact expected run status (`awaiting_approval` for gated
+playbooks, `succeeded` for ungated ones) rather than an alternation, so a run that fails
+or stalls fails the test. An earlier draft of this suite asserted
+`status).toMatch(/running|succeeded|failed/)` and put the real checks behind `if` guards —
+both patterns pass no matter what the product does, and both were removed.
+
+### Playbook gaps — NOT COVERED
+
+- **Mid-transaction rollback.** `materialize` wraps its writes in one SQLite transaction, but
+  no test exercises a failure *after* prompts are inserted. Every externally reachable
+  failure is rejected before the transaction opens, and the seed specs are schema-parsed at
+  module load, so the throw-and-roll-back path cannot be induced without editing source.
+  D1/D2 prove only that a *rejected request* writes nothing.
+- **D2 writes-nothing claim is partial.** The project does not exist, so there is no row set
+  to inspect afterwards; the case verifies rejection only.
+- **UI layer.** `/api/v1/playbooks` and the gallery component have no automated test. Both
+  were verified by hand in a real browser against real SQLite (copy, duplicate-name
+  disambiguation, correct per-copy prompt binding, run, approve, succeeded with a hashed
+  export artifact), but that verification is not repeatable in CI.
+
 ## Test Execution
 
 ```
-Test Files  4 passed (4)
-      Tests  27 passed (27)
-   Duration  3.45s
+Test Files  5 passed (5)
+      Tests  34 passed (34)
+   Duration  10.82s (transform 5.28s, setup 0ms, import 20.76s, tests 18.19s, environment 5ms)
 ```
 
 ### Typecheck
@@ -87,7 +121,7 @@ The row is marked COVERED in the matrix above on the strength of the applicable 
 
 ## Findings
 
-**NONE** — All 27 tests pass. No product defects detected.
+**NONE** — All 34 tests pass. No product defects detected.
 
 The suite verifies:
 - All 7 critical paths execute end-to-end against real SQLite and application code
@@ -99,3 +133,8 @@ The suite verifies:
 - Injection attempts do not override immutable policy sections
 - No duplicate step execution on workflow restart
 - All 10 closeable security cases verified with real assertions on actual application state
+- Playbook materialization produces independent editable copies with correct prompt binding
+- Materialized workflows with approval gates pause at approval and resume after approval to completion
+- Materialized workflows without approval gates run to completion
+- All 10 seed playbooks materialize and run without unbound prompt errors
+- Adversarial playbook-materialization cases (unknown ID, non-existent project, duplicate copies, cross-project isolation) correctly rejected or isolated
