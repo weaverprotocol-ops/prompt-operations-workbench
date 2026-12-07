@@ -1,6 +1,6 @@
 # Prompt Operations Workbench
 
-Prompt Operations Workbench (POW) is a local-first control plane for turning an unclear goal into an explicit, reusable AI workflow. Through Milestone 8 it provides the offline foundation, guided intake, Prompt Studio, ten runnable starter playbooks, sequential workflows, durable runs, consent-bound provider dispatch, an evidence-based Evaluation Lab, governed proposal-only prompt optimization, and the RFP Evidence Engine conformance pack.
+Prompt Operations Workbench is a local app for versioning prompts, running repeatable AI workflows, and comparing their results. To try it without an API key, follow the [verified quickstart](#verified-quickstart), then run a starter playbook with the built-in mock model.
 
 POW is not a chat wrapper. Provider egress is disabled by default and requires a server-only credential handle, an allowlisted model and price profile, a complete exact-send review, and fresh one-shot user consent. POW does not perform external tool actions.
 
