@@ -22,6 +22,23 @@ The development server binds to `127.0.0.1`. Open `http://127.0.0.1:3210`.
 
 By default POW stores data in the operating system's application-data directory. Set `POW_DATA_DIR` to an isolated directory for development or testing.
 
+## Verified quickstart
+
+Verified in a fresh Windows clone with Node.js 24.22.3 and pnpm 11.16.0.
+The SQLite dependency includes native code; a local C++ build toolchain may be
+needed if the package manager cannot reuse a compatible build.
+
+```powershell
+pnpm install
+pnpm check
+pnpm dev
+```
+
+`pnpm check` ran lint, type checking, 441 tests across 27 test files, and the
+production build. The local development page returned HTTP 200 at
+`http://127.0.0.1:3210/` without provider credentials. This is a local check,
+not a hosted deployment or a live provider test.
+
 ## Provider configuration
 
 Copy `.env.example` to `.env` and supply only the providers you intend to enable. Keys stay on the server and are never returned to the browser, stored in SQLite, or written to artifacts. `POW_PROVIDER_PROFILES_JSON` must explicitly pin each enabled provider, exact model identifier, token limits, temperature support, and integer micro-USD prices. Missing or invalid configuration fails closed.
