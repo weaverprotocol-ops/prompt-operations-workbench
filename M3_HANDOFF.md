@@ -2,7 +2,7 @@
 
 **Status:** Milestone 3 complete and verified  
 **Product version:** `0.3.0-m3`  
-**Workspace:** `C:\Users\Admin\Desktop\01_ACTIVE_PROJECTS\prompt-operations-workbench`  
+**Workspace:** `<repo-root>/`\
 **Next milestone:** Milestone 4 — real provider adapters  
 
 ## Product state
